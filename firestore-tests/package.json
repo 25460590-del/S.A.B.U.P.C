@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "firebase emulators:exec --only firestore --project demo-sabupc \"node --test reglas.test.js\""
+    "test": "firebase emulators:exec --only firestore --project demo-sabupc \"node --test reglas.test.js reglas-tesla.test.js\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",

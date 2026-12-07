@@ -393,6 +393,43 @@ service cloud.firestore {
       return esJefeAyudantiaConAy(p, ayudantiaDe(p));
     }
 
+    // -------------------------------------------------------------
+    // Helpers base RFC-01 para S.T.B.U.P.C (Ayudantía Tesla)
+    // -------------------------------------------------------------
+
+    // ¿El mapa de perfil p corresponde a un integrante Activo de Ayudantía Tesla
+    // en Grupo Operativo? (RFC-01 base para S.T.B.U.P.C)
+    function esTeslaActivoDePerfil(p) {
+      return p.estatus == 'Activo'
+          && ayudantiaDe(p) == 'Tesla'
+          && etapaEfectivaDePerfil(p) == 'Grupo Operativo';
+    }
+
+    // ¿El usuario autenticado es integrante Activo de Ayudantía Tesla en Grupo Operativo?
+    // Valida exists(...) antes de get(...) para que cuentas huérfanas de Auth evalúen
+    // limpiamente a false sin errores en tiempo de ejecución ni lecturas adicionales.
+    function esTeslaActivo() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaActivoDePerfil(get(uPath).data);
+    }
+
+    // ¿El mapa de perfil p corresponde a un Jefe de Ayudantía Tesla Activo?
+    // (RFC-01 base para S.T.B.U.P.C)
+    function esJefeTeslaDePerfil(p) {
+      return esTeslaActivoDePerfil(p) && esJefeAyudantiaDePerfil(p);
+    }
+
+    // ¿El usuario autenticado es Jefe de Ayudantía Tesla Activo?
+    // Valida exists(...) antes de get(...) para cuentas huérfanas de Auth.
+    function esJefeTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esJefeTeslaDePerfil(get(uPath).data);
+    }
+
     // ¿El mapa d pertenece a la ayudantía activa ay (distinta de 'Ninguna')?
     // Compatible tanto con getDoc sobre documentos legados sin campo 'ayudantia'
     // como con el analizador estático de consultas list usando
