@@ -568,8 +568,8 @@ service cloud.firestore {
                     'responsable_nombre', 'operativo_id', 'fecha_salida_local'];
       return p == null
           || (p is map
+              && p.size() == 7
               && p.keys().hasAll(campos)
-              && p.keys().hasOnly(campos)
               && cadena(p.prestamo_id, 1, 128)
               && p.libro in ['TESLA', 'OPERATIVO_CANDADO']
               && p.responsable_tipo in ['BUPC', 'Externo']
@@ -583,6 +583,44 @@ service cloud.firestore {
     function coherenciaEstadoPrestamo(d) {
       return (d.estado == 'Prestado' && d.prestamo_vigente != null)
           || (d.estado != 'Prestado' && d.prestamo_vigente == null);
+    }
+
+    // Valida referencia opcional al contenedor padre (sin auto-referencia).
+    function esContenedorPadreValido(valor, activoId) {
+      return valor == null || (cadena(valor, 1, 80) && valor != activoId);
+    }
+
+    // Valida un ítem individual del checklist de salida de préstamo TESLA.
+    function esItemChecklistSalidaValido(item) {
+      return item is map
+          && item.size() == 6
+          && item.keys().hasAll(['etiqueta', 'cantidad', 'estado',
+                                 'origen_activo_id', 'contenedor_nombre', 'nota'])
+          && item.etiqueta is string
+          && item.etiqueta.size() >= 1
+          && item.etiqueta.size() <= 120
+          && item.cantidad is number
+          && item.cantidad >= 1
+          && item.cantidad <= 999
+          && item.estado in ['Sale_OK', 'Se_queda', 'Falta', 'Prestado_aparte']
+          && (item.origen_activo_id == null
+              || (item.origen_activo_id is string
+                  && item.origen_activo_id.size() >= 1
+                  && item.origen_activo_id.size() <= 128))
+          && (item.contenedor_nombre == null
+              || (item.contenedor_nombre is string
+                  && item.contenedor_nombre.size() >= 1
+                  && item.contenedor_nombre.size() <= 120))
+          && (item.nota == null
+              || (item.nota is string && item.nota.size() <= 160));
+    }
+
+    // Valida la lista acotada de checklist_salida (hasta 80 ítems; muestreo acotado CEL).
+    function esChecklistSalidaValido(lista) {
+      return lista is list
+          && lista.size() <= 80
+          && (lista.size() < 1 || esItemChecklistSalidaValido(lista[0]))
+          && (lista.size() < 2 || esItemChecklistSalidaValido(lista[lista.size() - 1]));
     }
 
     // Verifica que el préstamo exista tras la transacción/batch en estado 'Activo'.
@@ -786,7 +824,8 @@ service cloud.firestore {
                               'activo_nombre', 'es_caja',
                               'contexto_uso', 'fecha_salida',
                               'hora_salida_local', 'avala_uid',
-                              'avala_nombre', 'creado_por_uid'])
+                              'avala_nombre', 'creado_por_uid',
+                              'checklist_salida'])
           && d.actualizado_por_uid == request.auth.uid
           && d.actualizado_en == request.time
           && esPrestamoTeslaValido(d, prestamoId)
@@ -2628,18 +2667,18 @@ service cloud.firestore {
     // Validadores de dominio RFC-06 (Inventario TESLA, Préstamos, Fallas y Media N0)
     // -------------------------------------------------------------
 
-    // Valida un activo del inventario TESLA (25 campos exactos; create Y update).
+    // Valida un activo del inventario TESLA (26 campos en create; retrocompatible con 25 en update).
     function esActivoTeslaValido(d, activoId) {
-      let campos = ['id', 'codigo', 'nombre', 'es_caja', 'categoria',
-                    'marca_modelo', 'numero_serie', 'ayudantia_duena', 'estado',
-                    'estado_fisico', 'falla_abierta_id', 'caja_id',
-                    'contenido_esperado', 'prestamo_vigente', 'qr_version',
-                    'ciclos_bateria', 'ultimo_conteo_en', 'foto_media_id',
-                    'notas', 'extras', 'version_esquema', 'creado_por_uid',
-                    'creado_en', 'actualizado_por_uid', 'actualizado_en'];
-      let keys = d.keys();
-      return keys.hasAll(campos)
-          && keys.hasOnly(campos)
+      let camposBase = ['id', 'codigo', 'nombre', 'es_caja', 'categoria',
+                        'marca_modelo', 'numero_serie', 'ayudantia_duena', 'estado',
+                        'estado_fisico', 'falla_abierta_id', 'caja_id',
+                        'contenido_esperado', 'prestamo_vigente', 'qr_version',
+                        'ciclos_bateria', 'ultimo_conteo_en', 'foto_media_id',
+                        'notas', 'extras', 'version_esquema', 'creado_por_uid',
+                        'creado_en', 'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(camposBase)
+          && (d.size() == 25 || (d.size() == 26 && 'contenedor_padre_id' in d))
+          && (!('contenedor_padre_id' in d) || esContenedorPadreValido(d.contenedor_padre_id, activoId))
           && d.id == activoId
           && cadena(d.codigo, 3, 40)
           && cadena(d.nombre, 1, 120)
@@ -2676,22 +2715,9 @@ service cloud.firestore {
           && d.actualizado_en is timestamp;
     }
 
-    // Valida un préstamo de activo TESLA (32 campos exactos; create Y update).
-    function esPrestamoTeslaValido(d, prestamoId) {
-      let campos = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
-                    'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
-                    'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
-                    'responsable_uid', 'responsable_nombre', 'responsable_info',
-                    'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
-                    'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
-                    'motivo', 'checklist_regreso', 'cierre_sin_checklist',
-                    'regreso_observaciones', 'regreso_media_id',
-                    'recibido_por_uid', 'recibido_por_nombre', 'extras',
-                    'creado_por_uid', 'actualizado_por_uid', 'actualizado_en'];
-      let keys = d.keys();
-      return keys.hasAll(campos)
-          && keys.hasOnly(campos)
-          && d.id == prestamoId
+    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update).
+    function esPrestamoTeslaBaseValido(d, prestamoId) {
+      return d.id == prestamoId
           && cadena(d.activo_id, 1, 128)
           && cadena(d.activo_codigo, 3, 40)
           && cadena(d.activo_nombre, 1, 120)
@@ -2700,34 +2726,96 @@ service cloud.firestore {
                                 'Mantenimiento', 'Externo']
           && cadenaONull(d.evento_id, 1, 128)
           && cadenaONull(d.operativo_id, 1, 128)
-          && cadenaONull(d.asistencia_id, 1, 128)
-          && cadenaONull(d.equipo_turno_id, 1, 128)
           && cadena(d.responsable_nombre, 1, 160)
           && cadenaMax(d.responsable_info, 200)
           && ((d.responsable_tipo == 'BUPC' && cadenaONull(d.responsable_uid, 1, 128))
               || (d.responsable_tipo == 'Externo'
                   && d.responsable_uid == null
                   && d.responsable_info.size() >= 3))
-          && cadena(d.avala_uid, 1, 128)
           && cadena(d.avala_nombre, 1, 160)
+          && cadena(d.hora_salida_local, 10, 20)
+          && cadenaONull(d.fecha_vencimiento_local, 10, 20)
+          && cadenaMax(d.motivo, 300)
+          && cadenaMax(d.regreso_observaciones, 500)
+          && cadenaONull(d.regreso_media_id, 1, 128)
+          && esExtrasValido(d.extras);
+    }
+
+    // Valida un préstamo de activo TESLA en update (33 campos; retrocompatible con 32).
+    function esPrestamoTeslaValido(d, prestamoId) {
+      let camposBase = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                        'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                        'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                        'responsable_uid', 'responsable_nombre', 'responsable_info',
+                        'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                        'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                        'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                        'regreso_observaciones', 'regreso_media_id',
+                        'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                        'creado_por_uid', 'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(camposBase)
+          && (d.size() == 32 || (d.size() == 33 && 'checklist_salida' in d))
+          && (!('checklist_salida' in d) || (d.checklist_salida is list && d.checklist_salida.size() <= 80))
+          && esPrestamoTeslaBaseValido(d, prestamoId)
+          && cadenaONull(d.asistencia_id, 1, 128)
+          && cadenaONull(d.equipo_turno_id, 1, 128)
+          && cadena(d.avala_uid, 1, 128)
           && d.estado in ['Activo', 'Devuelto', 'Devuelto con incidencia',
                           'Anulado', 'Extraviado']
-          && cadena(d.hora_salida_local, 10, 20)
           && d.fecha_salida is timestamp
-          && cadenaONull(d.fecha_vencimiento_local, 10, 20)
           && (d.fecha_regreso == null || d.fecha_regreso is timestamp)
-          && cadenaMax(d.motivo, 300)
           && d.checklist_regreso is list
           && d.checklist_regreso.size() <= 40
           && d.cierre_sin_checklist is bool
-          && cadenaMax(d.regreso_observaciones, 500)
-          && cadenaONull(d.regreso_media_id, 1, 128)
           && cadenaONull(d.recibido_por_uid, 1, 128)
           && cadenaONull(d.recibido_por_nombre, 1, 160)
-          && esExtrasValido(d.extras)
           && cadena(d.creado_por_uid, 1, 128)
           && cadena(d.actualizado_por_uid, 1, 128)
           && d.actualizado_en is timestamp;
+    }
+
+    // Verifica rol Tesla Activo o Administrador Activo sobre perfil ya leído.
+    function esTeslaOAdminDePerfil(p) {
+      return esTeslaActivoDePerfil(p)
+          || (p.estatus == 'Activo' && p.rol_sistema == 'Administrador');
+    }
+
+    // Alta atómica optimizada de tesla_prestamos/{prestamoId} (1 lectura de perfil, 33 campos).
+    function puedeCrearPrestamo(d, prestamoId) {
+      let camposCreate33 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                            'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                            'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                            'responsable_uid', 'responsable_nombre', 'responsable_info',
+                            'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                            'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                            'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                            'regreso_observaciones', 'regreso_media_id',
+                            'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                            'creado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                            'checklist_salida'];
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && d.size() == 33
+          && d.keys().hasAll(camposCreate33)
+          && d.estado == 'Activo'
+          && d.fecha_regreso == null
+          && d.cierre_sin_checklist == false
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() == 0
+          && d.recibido_por_uid == null
+          && d.recibido_por_nombre == null
+          && d.asistencia_id == null
+          && d.equipo_turno_id == null
+          && d.avala_uid == request.auth.uid
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.fecha_salida == request.time
+          && d.actualizado_en == request.time
+          && esChecklistSalidaValido(d.checklist_salida)
+          && esPrestamoTeslaBaseValido(d, prestamoId)
+          && activoAfterConPrestamo(d.activo_id, prestamoId);
     }
 
     // Valida un movimiento inmutable del kardex de activos (13 campos exactos; solo create).
@@ -2735,14 +2823,15 @@ service cloud.firestore {
       let campos = ['id', 'activo_id', 'activo_codigo', 'tipo', 'prestamo_id',
                     'falla_id', 'operativo_id', 'evento_id', 'detalle',
                     'actor_uid', 'actor_nombre', 'extras', 'creado_en'];
-      return d.keys().hasAll(campos)
-          && d.keys().hasOnly(campos)
+      return d.size() == 13
+          && d.keys().hasAll(campos)
           && d.id == movimientoId
           && cadena(d.activo_id, 1, 128)
           && cadena(d.activo_codigo, 3, 40)
           && d.tipo in ['Alta', 'Salida', 'Regreso', 'Transferencia', 'Falla',
                         'Reparacion', 'Mantenimiento', 'Conteo',
-                        'ReimpresionQR', 'Baja', 'Extravio', 'Ajuste']
+                        'ReimpresionQR', 'Baja', 'Extravio', 'Ajuste',
+                        'Reubicacion']
           && cadenaONull(d.prestamo_id, 1, 128)
           && cadenaONull(d.falla_id, 1, 128)
           && cadenaONull(d.operativo_id, 1, 128)
@@ -3765,6 +3854,7 @@ service cloud.firestore {
       // en estado inicial 'Disponible' o 'Mantenimiento', sin préstamo ni falla.
       allow create: if (esJefeTesla() || esAdminActivo())
                     && esActivoTeslaValido(request.resource.data, activoId)
+                    && 'contenedor_padre_id' in request.resource.data
                     && request.resource.data.estado in ['Disponible', 'Mantenimiento']
                     && request.resource.data.prestamo_vigente == null
                     && request.resource.data.falla_abierta_id == null
@@ -3795,22 +3885,7 @@ service cloud.firestore {
       // Alta atómica: Tesla Activo o Administrador Activo, estado inicial 'Activo',
       // desacoplado de candado operativo (asistencia_id/equipo_turno_id == null)
       // y coherente con el activo en el mismo batch.
-      allow create: if (esTeslaActivo() || esAdminActivo())
-                    && esPrestamoTeslaValido(request.resource.data, prestamoId)
-                    && request.resource.data.estado == 'Activo'
-                    && request.resource.data.fecha_regreso == null
-                    && request.resource.data.cierre_sin_checklist == false
-                    && request.resource.data.checklist_regreso.size() == 0
-                    && request.resource.data.recibido_por_uid == null
-                    && request.resource.data.recibido_por_nombre == null
-                    && request.resource.data.asistencia_id == null
-                    && request.resource.data.equipo_turno_id == null
-                    && request.resource.data.avala_uid == request.auth.uid
-                    && request.resource.data.creado_por_uid == request.auth.uid
-                    && request.resource.data.actualizado_por_uid == request.auth.uid
-                    && request.resource.data.fecha_salida == request.time
-                    && request.resource.data.actualizado_en == request.time
-                    && activoAfterConPrestamo(request.resource.data.activo_id, prestamoId);
+      allow create: if puedeCrearPrestamo(request.resource.data, prestamoId);
 
       // Actualización únicamente mientras el préstamo permanezca 'Activo':
       // (a) Transferencia de responsable;

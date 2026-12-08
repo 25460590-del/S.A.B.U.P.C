@@ -2582,6 +2582,7 @@ function activoTeslaBase(activoId, extra = {}) {
     estado_fisico: 'Optimo',
     falla_abierta_id: null,
     caja_id: null,
+    contenedor_padre_id: null,
     contenido_esperado: [],
     prestamo_vigente: null,
     qr_version: 1,
@@ -2623,6 +2624,7 @@ function prestamoTeslaBase(prestamoId, activoId, extra = {}) {
     fecha_vencimiento_local: '2026-12-08 18:00',
     fecha_regreso: null,
     motivo: 'Guardia CECOM',
+    checklist_salida: [],
     checklist_regreso: [],
     cierre_sin_checklist: false,
     regreso_observaciones: '',
@@ -3315,5 +3317,292 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
   test('R06-36: Brigadista intenta delete media falla y Jefe elimina media', async () => {
     await assertFails(deleteDoc(doc(db('uBrigTesla'), 'tesla_media/medBase1')));
     await assertSucceeds(deleteDoc(doc(db('uJefeTesla'), 'tesla_media/medBase1')));
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Suite RFC-06A-v2: Árbol de Contenedores y Checklist de Salida (10 casos)
+// -----------------------------------------------------------------------------
+
+function itemChecklistSalidaValido(extra = {}) {
+  return {
+    etiqueta: 'Radio VHF #1',
+    cantidad: 1,
+    estado: 'Sale_OK',
+    origen_activo_id: 'actDisp1',
+    contenedor_nombre: 'Caja Comunicaciones 1',
+    nota: null,
+    ...extra,
+  };
+}
+
+describe('RFC-06A-v2: Árbol de Contenedores y Checklist de Salida', () => {
+  beforeEach(async () => {
+    await sembrarRfc02();
+    await sembrarRfc06();
+    const ahora = Timestamp.now();
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const f = ctx.firestore();
+      // Activo legado de 25 campos (sin contenedor_padre_id) para validar retrocompatibilidad
+      const activoLegacy25 = activoTeslaBase('actLegacy25', {
+        codigo: 'TES-LEG-25',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      });
+      delete activoLegacy25.contenedor_padre_id;
+      await setDoc(doc(f, 'tesla_activos/actLegacy25'), activoLegacy25);
+    });
+  });
+
+  test('R06v2-01: Jefe crea caja raíz (contenedor_padre_id: null) e hijo/sub-caja (contenedor_padre_id válido)', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actCajaRaiz'),
+        activoTeslaBase('actCajaRaiz', {
+          codigo: 'TES-RAIZ-1',
+          es_caja: true,
+          categoria: 'Caja',
+          contenedor_padre_id: null,
+        }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actSubCaja1'),
+        activoTeslaBase('actSubCaja1', {
+          codigo: 'TES-SUB-1',
+          es_caja: true,
+          categoria: 'Caja',
+          contenedor_padre_id: 'actDisp1',
+        }),
+      ),
+    );
+  });
+
+  test('R06v2-02: Rechaza auto-referencia (contenedor_padre_id == activoId) en create y update', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actAutoRef'),
+        activoTeslaBase('actAutoRef', {
+          codigo: 'TES-AUTO-1',
+          contenedor_padre_id: 'actAutoRef',
+        }),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actDisp1'), {
+        contenedor_padre_id: 'actDisp1',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06v2-03: Rechaza contenedor_padre_id > 80 chars o cadena vacía', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actPadreLargo'),
+        activoTeslaBase('actPadreLargo', {
+          codigo: 'TES-LARG-1',
+          contenedor_padre_id: 'a'.repeat(81),
+        }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actPadreVacio'),
+        activoTeslaBase('actPadreVacio', {
+          codigo: 'TES-VACI-1',
+          contenedor_padre_id: '',
+        }),
+      ),
+    );
+  });
+
+  test('R06v2-04: Jefe reubica activo/sub-caja (contenedor_padre_id + contenido_esperado) con movimiento Reubicacion', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actQrV2'), {
+      contenedor_padre_id: 'actDisp1',
+      contenido_esperado: ['Batería extra', 'Clip'],
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_movimientos_activo/movReub1'),
+      movimientoActivoBase('movReub1', 'actQrV2', {
+        activo_codigo: 'TES-RAD-02',
+        tipo: 'Reubicacion',
+        detalle: 'Movido dentro de contenedor actDisp1',
+        actor_uid: 'uJefeTesla',
+        actor_nombre: 'Jefe Tesla',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06v2-05: Retrocompatibilidad de activo legado de 25 campos en update administrativo y salida operativa', async () => {
+    // Salida operativa sobre activo legado de 25 campos sin romper por ausencia de contenedor_padre_id
+    const fBrig = db('uBrigTesla');
+    const b = writeBatch(fBrig);
+    b.update(doc(fBrig, 'tesla_activos/actLegacy25'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestLeg1'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(fBrig, 'tesla_prestamos/prestLeg1'),
+      prestamoTeslaBase('prestLeg1', 'actLegacy25', { activo_codigo: 'TES-LEG-25' }),
+    );
+    await assertSucceeds(b.commit());
+
+    // Migración administrativa limpia agregando contenedor_padre_id a un doc de 25 campos
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actLegacy25'), {
+        contenedor_padre_id: 'actDisp1',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06v2-06: Brigadista básico rechazado al modificar contenedor_padre_id o registrar Reubicacion', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'tesla_activos/actDisp1'), {
+        contenedor_padre_id: 'actQrV2',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_movimientos_activo/movReubBrigFail'),
+        movimientoActivoBase('movReubBrigFail', 'actDisp1', { tipo: 'Reubicacion' }),
+      ),
+    );
+  });
+
+  test('R06v2-07: create de préstamo con checklist_salida poblado (4 estados válidos) y vacío', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestChkOk'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestChkOk'),
+      prestamoTeslaBase('prestChkOk', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        es_caja: true,
+        checklist_salida: [
+          itemChecklistSalidaValido({ etiqueta: 'Radio 1', estado: 'Sale_OK' }),
+          itemChecklistSalidaValido({ etiqueta: 'Cargador', estado: 'Se_queda', origen_activo_id: null }),
+          itemChecklistSalidaValido({ etiqueta: 'Antena extra', estado: 'Falta', nota: 'En taller' }),
+          itemChecklistSalidaValido({ etiqueta: 'Batería 2', estado: 'Prestado_aparte', contenedor_nombre: null }),
+        ],
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06v2-08: create de préstamo rechazado si ítem de checklist_salida tiene estado inválido, cantidad < 1 o llave extra', async () => {
+    const f = db('uBrigTesla');
+
+    const b1 = writeBatch(f);
+    b1.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestChkBadEstado'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b1.set(
+      doc(f, 'tesla_prestamos/prestChkBadEstado'),
+      prestamoTeslaBase('prestChkBadEstado', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        checklist_salida: [itemChecklistSalidaValido({ estado: 'Roto' })],
+      }),
+    );
+    await assertFails(b1.commit());
+
+    const b2 = writeBatch(f);
+    b2.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestChkBadQty'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b2.set(
+      doc(f, 'tesla_prestamos/prestChkBadQty'),
+      prestamoTeslaBase('prestChkBadQty', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        checklist_salida: [itemChecklistSalidaValido({ cantidad: 0 })],
+      }),
+    );
+    await assertFails(b2.commit());
+
+    const b3 = writeBatch(f);
+    b3.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestChkExtraKey'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b3.set(
+      doc(f, 'tesla_prestamos/prestChkExtraKey'),
+      prestamoTeslaBase('prestChkExtraKey', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        checklist_salida: [itemChecklistSalidaValido({ extra_no_permitida: true })],
+      }),
+    );
+    await assertFails(b3.commit());
+  });
+
+  test('R06v2-09: create de préstamo rechazado si checklist_salida supera 80 ítems', async () => {
+    const f = db('uBrigTesla');
+    const items81 = Array.from({ length: 81 }, (_, i) =>
+      itemChecklistSalidaValido({ etiqueta: `Item ${i + 1}` }),
+    );
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestChk81'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestChk81'),
+      prestamoTeslaBase('prestChk81', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        checklist_salida: items81,
+      }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R06v2-10: Rechaza alterar checklist_salida durante update de regreso (incluso por Admin)', async () => {
+    const f = db('uAdminCap');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      actualizado_por_uid: 'uAdminCap',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      estado: 'Devuelto',
+      fecha_regreso: serverTimestamp(),
+      checklist_salida: [itemChecklistSalidaValido({ etiqueta: 'Alterado en regreso' })],
+      checklist_regreso: [{ item: 'Radio', ok: true }],
+      cierre_sin_checklist: false,
+      regreso_observaciones: 'Intento alterar checklist_salida',
+      recibido_por_uid: 'uAdminCap',
+      recibido_por_nombre: 'Admin Cap',
+      actualizado_por_uid: 'uAdminCap',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
   });
 });
