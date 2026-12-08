@@ -1993,3 +1993,560 @@ describe('RFC-04: Despliegue, Hitos y Plantillas', () => {
     await assertSucceeds(deleteDoc(doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplBase1')));
   });
 });
+
+// -----------------------------------------------------------------------------
+// Suite RFC-05: Triage CECOM, Privacidad por Cierre y Configuración (32 casos)
+// -----------------------------------------------------------------------------
+
+function sampleValido(extra = {}) {
+  return {
+    signos_sintomas: 'Mareo y taquicardia leve',
+    alergias: 'Ninguna',
+    medicamentos: 'Ninguno',
+    padecimientos_previos: 'Ninguno',
+    ultima_ingesta: 'Desayuno 08:00',
+    eventos_relacionados: 'Carrera bajo sol',
+    ...extra,
+  };
+}
+
+function triageOperativoBase(eventoId, triageId, extra = {}) {
+  return {
+    id: triageId,
+    contexto_tipo: 'EventoCecom',
+    evento_id: eventoId,
+    contexto_path: `tesla_eventos_cecom/${eventoId}`,
+    operativo_id: null,
+    ayudantia_registra: 'Tesla',
+    folio: `TRG-${triageId.slice(-6).toUpperCase()}`,
+    radio_registro_id: null,
+    color_start: 'Verde',
+    color_start_inicial: 'Verde',
+    historial_color: [{ color: 'Verde', hora_local: '10:00:00', uid: 'uBrigTesla' }],
+    lugar_id: 'lug_rectoria',
+    lugar_texto: 'Explanada Rectoría',
+    actividad_rol: 'Corredor',
+    tipo_lesion_id: 'les_deshidratacion',
+    tipo_lesion_texto: 'Deshidratación leve',
+    unidad_atiende: 'UCOL-01',
+    estado_final: 'En atención',
+    destino: '',
+    ambulancia: '',
+    hora_registro_local: '10:00:00',
+    hora_entrega_sample_local: null,
+    hora_entrega_sample_en: null,
+    hora_cierre_atencion_local: null,
+    hora_cierre_atencion_en: null,
+    tiene_datos_privados: false,
+    extras: {},
+    version_esquema: 1,
+    creado_por: 'Brigadista Tesla',
+    creado_por_uid: 'uBrigTesla',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function triagePrivadoBase(eventoId, triageId, extra = {}) {
+  return {
+    triage_id: triageId,
+    evento_id: eventoId,
+    contexto_path: `tesla_eventos_cecom/${eventoId}`,
+    es_no_identificado: false,
+    nombre_paciente: 'Paciente Prueba',
+    edad_anios: 21,
+    sexo: 'M',
+    es_menor_edad: false,
+    acompanante_tutor: '',
+    descripcion_lesion: 'Lipothimia leve en punto de hidratación',
+    signos_vitales: [{ fc: 92, spo2: 98, hora_local: '10:05:00' }],
+    sample: sampleValido(),
+    atencion_brindada: 'Hidratación oral y reposo a la sombra',
+    aviso_privacidad_version: 'v1.0',
+    extras: {},
+    creado_por_uid: 'uBrigTesla',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function triageAvisoValido(actorUid, extra = {}) {
+  return {
+    id: 'aviso_privacidad',
+    titulo: 'Aviso de Privacidad Simplificado BUPC',
+    texto_corto: 'Datos recabados únicamente para atención prehospitalaria.',
+    texto_completo: 'Texto completo del aviso de privacidad institucional UdeC / BUPC.',
+    version: 'v1.0',
+    responsable_institucional: 'Brigada Universitaria de Protección Civil UdeC',
+    retencion_dias: 365,
+    actualizado_en: serverTimestamp(),
+    actualizado_por_uid: actorUid,
+    ...extra,
+  };
+}
+
+function triageCatalogosValido(actorUid, extra = {}) {
+  return {
+    id: 'catalogos',
+    tipos_lesion: ['Deshidratación', 'Contusión', 'Fractura'],
+    lugares: ['Explanada Rectoría', 'Polideportivo'],
+    actividades_rol: ['Corredor', 'Público', 'Brigadista'],
+    version: 'v1.0',
+    actualizado_en: serverTimestamp(),
+    actualizado_por_uid: actorUid,
+    ...extra,
+  };
+}
+
+async function sembrarRfc05() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(
+      doc(f, 'triage_registros/trGuardia1'),
+      triageOperativoBase('evGuardia', 'trGuardia1', {
+        tiene_datos_privados: true,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'triage_registros/trGuardia1/privado/datos'),
+      triagePrivadoBase('evGuardia', 'trGuardia1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'triage_registros/trCerrado1'),
+      triageOperativoBase('evCerrado', 'trCerrado1', {
+        tiene_datos_privados: true,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'triage_registros/trCerrado1/privado/datos'),
+      triagePrivadoBase('evCerrado', 'trCerrado1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'triage_registros/trOpFin1'),
+      triageOperativoBase('evOpYaFinalizado', 'trOpFin1', {
+        operativo_id: 'opFinalizado',
+        tiene_datos_privados: true,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'triage_registros/trOpFin1/privado/datos'),
+      triagePrivadoBase('evOpYaFinalizado', 'trOpFin1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'triage_config/aviso_privacidad'),
+      triageAvisoValido('uAdminCap', { actualizado_en: ahora }),
+    );
+    await setDoc(
+      doc(f, 'triage_config/catalogos'),
+      triageCatalogosValido('uJefeTesla', { actualizado_en: ahora }),
+    );
+  });
+}
+
+describe('RFC-05: Triage CECOM, Privacidad y Config', () => {
+  beforeEach(async () => {
+    await sembrarRfc02();
+    await sembrarRfc05();
+  });
+
+  // ── Triage operativo (11) ──────────────────────────────────────────────────
+
+  test('R05-01: Brigadista Tesla crea folio en Guardia', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_registros/trNuevoGuardia'),
+        triageOperativoBase('evGuardia', 'trNuevoGuardia'),
+      ),
+    );
+  });
+
+  test('R05-02: Crea folio en Operativo activo', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_registros/trNuevoOp'),
+        triageOperativoBase('evOpAbierto', 'trNuevoOp', {
+          operativo_id: 'opActivo',
+        }),
+      ),
+    );
+  });
+
+  test('R05-03: Crea folio en Operativo Finalizado falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_registros/trOpFinFail'),
+        triageOperativoBase('evOpYaFinalizado', 'trOpFinFail', {
+          operativo_id: 'opFinalizado',
+        }),
+      ),
+    );
+  });
+
+  test('R05-04: Usuario de Socorros falla al leer y crear triage_registros', async () => {
+    await assertFails(getDoc(doc(db('uBrigSocorros'), 'triage_registros/trGuardia1')));
+    await assertFails(
+      setDoc(
+        doc(db('uJefeSocorros'), 'triage_registros/trSocFail'),
+        triageOperativoBase('evGuardia', 'trSocFail', {
+          creado_por: 'Jefe Socorros',
+          creado_por_uid: 'uJefeSocorros',
+          actualizado_por_uid: 'uJefeSocorros',
+        }),
+      ),
+    );
+  });
+
+  test('R05-05: Re-triage válido agrega entrada a historial_color', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTesla'), 'triage_registros/trGuardia1'), {
+        color_start: 'Amarillo',
+        historial_color: [
+          { color: 'Verde', hora_local: '10:00:00', uid: 'uBrigTesla' },
+          { color: 'Amarillo', hora_local: '10:15:00', uid: 'uBrigTesla' },
+        ],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-06: Re-triage intentando borrar historial (size menor) falla', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTesla'), 'triage_registros/trGuardia1'), {
+        color_start: 'Amarillo',
+        historial_color: [
+          { color: 'Verde', hora_local: '10:00:00', uid: 'uBrigTesla' },
+          { color: 'Amarillo', hora_local: '10:15:00', uid: 'uBrigTesla' },
+        ],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'triage_registros/trGuardia1'), {
+        color_start: 'Verde',
+        historial_color: [{ color: 'Verde', hora_local: '10:00:00', uid: 'uBrigTesla' }],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-07: Intentar cambiar color_start_inicial o hora_registro_local falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'triage_registros/trGuardia1'), {
+        color_start_inicial: 'Rojo',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'triage_registros/trGuardia1'), {
+        hora_registro_local: '11:00:00',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-08: Registrar entrega SAMPLE con request.time', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTesla'), 'triage_registros/trGuardia1'), {
+        hora_entrega_sample_local: '10:20:00',
+        hora_entrega_sample_en: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-09: extras > 20 llaves falla', async () => {
+    const extras21 = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, i]));
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_registros/trExtrasBad'),
+        triageOperativoBase('evGuardia', 'trExtrasBad', { extras: extras21 }),
+      ),
+    );
+  });
+
+  test('R05-10: Admin intenta crear/editar en evento Cerrada falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uAdminCap'), 'triage_registros/trCerradoNew'),
+        triageOperativoBase('evCerrado', 'trCerradoNew', {
+          creado_por: 'Admin Cap',
+          creado_por_uid: 'uAdminCap',
+          actualizado_por_uid: 'uAdminCap',
+        }),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'triage_registros/trCerrado1'), {
+        estado_final: 'Alta en sitio',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-11: Jefe intenta delete triage_registros falla', async () => {
+    await assertFails(deleteDoc(doc(db('uJefeTesla'), 'triage_registros/trGuardia1')));
+  });
+
+  // ── Privacidad privado/datos (14) ──────────────────────────────────────────
+
+  test('R05-12: Batch atómico triage_registros + privado/datos en evento abierto', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'triage_registros/trBatch1'),
+      triageOperativoBase('evGuardia', 'trBatch1', { tiene_datos_privados: true }),
+    );
+    b.set(
+      doc(f, 'triage_registros/trBatch1/privado/datos'),
+      triagePrivadoBase('evGuardia', 'trBatch1'),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R05-13: Crear privado/datos con evento_id distinto al padre falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'triage_registros/trMismatch1'),
+      triageOperativoBase('evGuardia', 'trMismatch1', { tiene_datos_privados: true }),
+    );
+    b.set(
+      doc(f, 'triage_registros/trMismatch1/privado/datos'),
+      triagePrivadoBase('evOpAbierto', 'trMismatch1'),
+    );
+    await assertFails(b.commit());
+  });
+
+  test("R05-14: Crear privado con docId != 'datos' falla", async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_registros/trGuardia1/privado/otro'),
+        triagePrivadoBase('evGuardia', 'trGuardia1'),
+      ),
+    );
+  });
+
+  test('R05-15: list sobre privado incluso Admin falla', async () => {
+    await assertFails(
+      getDocs(collection(db('uAdminCap'), 'triage_registros/trGuardia1/privado')),
+    );
+  });
+
+  test('R05-16: Brigadista Tesla lee privado/datos con evento abierto', async () => {
+    const snap = await assertSucceeds(
+      getDoc(doc(db('uBrigTesla'), 'triage_registros/trGuardia1/privado/datos')),
+    );
+    assert.equal(snap.data().nombre_paciente, 'Paciente Prueba');
+  });
+
+  test('R05-17: Brigadista Tesla falla al leer privado/datos tras cerrar el evento CECOM', async () => {
+    await assertFails(
+      getDoc(doc(db('uBrigTesla'), 'triage_registros/trCerrado1/privado/datos')),
+    );
+  });
+
+  test('R05-18: Brigadista Tesla falla al leer privado/datos cuando el operativo vinculado pasa a Finalizado', async () => {
+    await assertFails(
+      getDoc(doc(db('uBrigTesla'), 'triage_registros/trOpFin1/privado/datos')),
+    );
+  });
+
+  test('R05-19: Jefe Tesla lee privado/datos en evento cerrado', async () => {
+    const snap = await assertSucceeds(
+      getDoc(doc(db('uJefeTesla'), 'triage_registros/trCerrado1/privado/datos')),
+    );
+    assert.equal(snap.exists(), true);
+  });
+
+  test('R05-20: Admin lee privado/datos en evento cerrado', async () => {
+    const snap = await assertSucceeds(
+      getDoc(doc(db('uAdminCap'), 'triage_registros/trCerrado1/privado/datos')),
+    );
+    assert.equal(snap.exists(), true);
+  });
+
+  test('R05-21: Brigadista intenta editar privado/datos en evento cerrado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'triage_registros/trCerrado1/privado/datos'), {
+        atencion_brindada: 'Editado tardío',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-22: Admin intenta editar privado/datos en evento cerrado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'triage_registros/trCerrado1/privado/datos'), {
+        atencion_brindada: 'Editado por admin',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R05-23: sample sin las 6 llaves exactas falla', async () => {
+    const sampleIncompleto = {
+      signos_sintomas: 'Mareo',
+      alergias: 'Ninguna',
+      medicamentos: 'Ninguno',
+      padecimientos_previos: 'Ninguno',
+      ultima_ingesta: '08:00',
+    };
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'triage_registros/trSampleBad'),
+      triageOperativoBase('evGuardia', 'trSampleBad', { tiene_datos_privados: true }),
+    );
+    b.set(
+      doc(f, 'triage_registros/trSampleBad/privado/datos'),
+      triagePrivadoBase('evGuardia', 'trSampleBad', { sample: sampleIncompleto }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R05-24: Admin ejecuta delete ARCO/retención de privado/datos en evento cerrado', async () => {
+    await assertSucceeds(
+      deleteDoc(doc(db('uAdminCap'), 'triage_registros/trCerrado1/privado/datos')),
+    );
+  });
+
+  test('R05-25: Admin intenta delete de privado/datos en evento abierto falla y Jefe intenta delete en cerrado falla', async () => {
+    await assertFails(
+      deleteDoc(doc(db('uAdminCap'), 'triage_registros/trGuardia1/privado/datos')),
+    );
+    await assertFails(
+      deleteDoc(doc(db('uJefeTesla'), 'triage_registros/trCerrado1/privado/datos')),
+    );
+  });
+
+  // ── Batch Clave 5 (2) ──────────────────────────────────────────────────────
+
+  test('R05-26: Operador autorizado crea radio v2 (triage_pendiente: true) + triage_registros en un mismo writeBatch', async () => {
+    const f = db('uBrigTeslaRadio');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'bitacora_radio_registros/regClave5Ok'),
+      registroRadioV2Base('regClave5Ok', {
+        actividades: '5P en Explanada Rectoría',
+        claves_detectadas: ['5P'],
+        requiere_seguimiento: true,
+        triage_pendiente: true,
+      }),
+    );
+    b.set(
+      doc(f, 'triage_registros/trClave5Ok'),
+      triageOperativoBase('evGuardia', 'trClave5Ok', {
+        radio_registro_id: 'regClave5Ok',
+        creado_por: 'Operador Tesla',
+        creado_por_uid: 'uBrigTeslaRadio',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R05-27: Brigadista sin autorizado_radio falla al ejecutar el mismo batch por regla de radio', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'bitacora_radio_registros/regClave5Fail'),
+      registroRadioV2Base('regClave5Fail', {
+        registrado_por: 'Brigadista Tesla',
+        registrado_por_uid: 'uBrigTesla',
+        actividades: '5P en Explanada Rectoría',
+        claves_detectadas: ['5P'],
+        requiere_seguimiento: true,
+        triage_pendiente: true,
+      }),
+    );
+    b.set(
+      doc(f, 'triage_registros/trClave5Fail'),
+      triageOperativoBase('evGuardia', 'trClave5Fail', {
+        radio_registro_id: 'regClave5Fail',
+      }),
+    );
+    await assertFails(b.commit());
+  });
+
+  // ── triage_config (5) ──────────────────────────────────────────────────────
+
+  test('R05-28: Brigadista Tesla lee aviso_privacidad y catalogos', async () => {
+    const avisoSnap = await assertSucceeds(
+      getDoc(doc(db('uBrigTesla'), 'triage_config/aviso_privacidad')),
+    );
+    assert.equal(avisoSnap.data().version, 'v1.0');
+
+    const catSnap = await assertSucceeds(
+      getDoc(doc(db('uBrigTesla'), 'triage_config/catalogos')),
+    );
+    assert.ok(catSnap.data().tipos_lesion.length >= 1);
+  });
+
+  test('R05-29: Jefe Tesla intenta escribir aviso_privacidad falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'triage_config/aviso_privacidad'),
+        triageAvisoValido('uJefeTesla'),
+      ),
+    );
+  });
+
+  test('R05-30: Admin escribe aviso_privacidad', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uAdminCap'), 'triage_config/aviso_privacidad'),
+        triageAvisoValido('uAdminCap', { version: 'v1.1' }),
+      ),
+    );
+  });
+
+  test('R05-31: Jefe Tesla edita catalogos', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'triage_config/catalogos'),
+        triageCatalogosValido('uJefeTesla', { version: 'v1.1' }),
+      ),
+    );
+  });
+
+  test('R05-32: Brigadista intenta editar catalogos falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'triage_config/catalogos'),
+        triageCatalogosValido('uBrigTesla', { version: 'v9.9' }),
+      ),
+    );
+  });
+});

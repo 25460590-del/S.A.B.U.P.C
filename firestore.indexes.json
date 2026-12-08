@@ -140,6 +140,14 @@
         { "fieldPath": "estado", "order": "ASCENDING" },
         { "fieldPath": "abierto_en", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "triage_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "evento_id", "order": "ASCENDING" },
+        { "fieldPath": "creado_en", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
