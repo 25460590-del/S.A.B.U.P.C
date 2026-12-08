@@ -148,6 +148,46 @@
         { "fieldPath": "evento_id", "order": "ASCENDING" },
         { "fieldPath": "creado_en", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "tesla_prestamos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "estado", "order": "ASCENDING" },
+        { "fieldPath": "fecha_salida", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tesla_prestamos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "responsable_uid", "order": "ASCENDING" },
+        { "fieldPath": "estado", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tesla_prestamos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "activo_id", "order": "ASCENDING" },
+        { "fieldPath": "fecha_salida", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tesla_movimientos_activo",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "activo_id", "order": "ASCENDING" },
+        { "fieldPath": "creado_en", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tesla_fallas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "activo_id", "order": "ASCENDING" },
+        { "fieldPath": "reportado_en", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

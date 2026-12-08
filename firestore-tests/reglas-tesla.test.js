@@ -2550,3 +2550,770 @@ describe('RFC-05: Triage CECOM, Privacidad y Config', () => {
     );
   });
 });
+
+// -----------------------------------------------------------------------------
+// Suite RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0 (36 casos)
+// -----------------------------------------------------------------------------
+
+function prestamoResumenValido(prestamoId, extra = {}) {
+  return {
+    prestamo_id: prestamoId,
+    libro: 'TESLA',
+    responsable_tipo: 'BUPC',
+    responsable_uid: 'uBrigTesla',
+    responsable_nombre: 'Brigadista Tesla',
+    operativo_id: null,
+    fecha_salida_local: '2026-12-08 08:30',
+    ...extra,
+  };
+}
+
+function activoTeslaBase(activoId, extra = {}) {
+  return {
+    id: activoId,
+    codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
+    nombre: 'Radio Portátil VHF',
+    es_caja: false,
+    categoria: 'Radio',
+    marca_modelo: 'Motorola DEP450',
+    numero_serie: 'SN-1001',
+    ayudantia_duena: 'Tesla',
+    estado: 'Disponible',
+    estado_fisico: 'Optimo',
+    falla_abierta_id: null,
+    caja_id: null,
+    contenido_esperado: [],
+    prestamo_vigente: null,
+    qr_version: 1,
+    ciclos_bateria: 12,
+    ultimo_conteo_en: null,
+    foto_media_id: null,
+    notas: '',
+    extras: {},
+    version_esquema: 1,
+    creado_por_uid: 'uJefeTesla',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uJefeTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function prestamoTeslaBase(prestamoId, activoId, extra = {}) {
+  return {
+    id: prestamoId,
+    activo_id: activoId,
+    activo_codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
+    activo_nombre: 'Radio Portátil VHF',
+    es_caja: false,
+    contexto_uso: 'Guardia',
+    evento_id: 'evGuardia',
+    operativo_id: null,
+    asistencia_id: null,
+    equipo_turno_id: null,
+    responsable_tipo: 'BUPC',
+    responsable_uid: 'uBrigTesla',
+    responsable_nombre: 'Brigadista Tesla',
+    responsable_info: '',
+    avala_uid: 'uBrigTesla',
+    avala_nombre: 'Brigadista Tesla',
+    estado: 'Activo',
+    hora_salida_local: '2026-12-08 08:30',
+    fecha_salida: serverTimestamp(),
+    fecha_vencimiento_local: '2026-12-08 18:00',
+    fecha_regreso: null,
+    motivo: 'Guardia CECOM',
+    checklist_regreso: [],
+    cierre_sin_checklist: false,
+    regreso_observaciones: '',
+    regreso_media_id: null,
+    recibido_por_uid: null,
+    recibido_por_nombre: null,
+    extras: {},
+    creado_por_uid: 'uBrigTesla',
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function movimientoActivoBase(movId, activoId, extra = {}) {
+  return {
+    id: movId,
+    activo_id: activoId,
+    activo_codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
+    tipo: 'Salida',
+    prestamo_id: null,
+    falla_id: null,
+    operativo_id: null,
+    evento_id: 'evGuardia',
+    detalle: 'Salida registrada en guardia',
+    actor_uid: 'uBrigTesla',
+    actor_nombre: 'Brigadista Tesla',
+    extras: {},
+    creado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function fallaActivoBase(fallaId, activoId, extra = {}) {
+  return {
+    id: fallaId,
+    activo_id: activoId,
+    activo_codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
+    activo_nombre: 'Radio Portátil VHF',
+    prestamo_origen_id: null,
+    severidad: 'Media',
+    estado: 'Abierta',
+    descripcion: 'Botón PTT intermitente al transmitir',
+    media_id: null,
+    diagnostico: '',
+    resolucion: '',
+    reportado_por_uid: 'uBrigTesla',
+    reportado_por_nombre: 'Brigadista Tesla',
+    reportado_en: serverTimestamp(),
+    resuelto_por_uid: null,
+    resuelto_en: null,
+    extras: {},
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function mediaTeslaBase(mediaId, extra = {}) {
+  return {
+    id: mediaId,
+    entidad_tipo: 'activo',
+    entidad_id: 'actDisp1',
+    mime_type: 'image/webp',
+    data_base64: 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    bytes_originales: 120000,
+    creado_por_uid: 'uBrigTesla',
+    creado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+async function sembrarRfc06() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+
+    await setDoc(
+      doc(f, 'tesla_activos/actDisp1'),
+      activoTeslaBase('actDisp1', {
+        codigo: 'TES-RAD-01',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_activos/actQrV2'),
+      activoTeslaBase('actQrV2', {
+        codigo: 'TES-RAD-02',
+        qr_version: 2,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_activos/actConFalla'),
+      activoTeslaBase('actConFalla', {
+        codigo: 'TES-RAD-03',
+        estado: 'En revisión',
+        estado_fisico: 'Dañado',
+        falla_abierta_id: 'fallaAb1',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_fallas/fallaAb1'),
+      fallaActivoBase('fallaAb1', 'actConFalla', {
+        activo_codigo: 'TES-RAD-03',
+        reportado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_activos/actPrest1'),
+      activoTeslaBase('actPrest1', {
+        codigo: 'TES-RAD-04',
+        estado: 'Prestado',
+        prestamo_vigente: prestamoResumenValido('prestAct1'),
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_prestamos/prestAct1'),
+      prestamoTeslaBase('prestAct1', 'actPrest1', {
+        activo_codigo: 'TES-RAD-04',
+        fecha_salida: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_prestamos/prestDev1'),
+      prestamoTeslaBase('prestDev1', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        estado: 'Devuelto',
+        fecha_salida: ahora,
+        fecha_regreso: ahora,
+        recibido_por_uid: 'uBrigTesla',
+        recibido_por_nombre: 'Brigadista Tesla',
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_movimientos_activo/movBase1'),
+      movimientoActivoBase('movBase1', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        creado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_media/medBase1'),
+      mediaTeslaBase('medBase1', { creado_en: ahora }),
+    );
+  });
+}
+
+describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
+  beforeEach(async () => {
+    await sembrarRfc02();
+    await sembrarRfc06();
+  });
+
+  // ── Activos (10) ───────────────────────────────────────────────────────────
+
+  test('R06-01: Jefe crea radio Disponible', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actNuevoRad'),
+        activoTeslaBase('actNuevoRad', { codigo: 'TES-RAD-99' }),
+      ),
+    );
+  });
+
+  test('R06-02: Jefe crea caja con contenido_esperado', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_activos/actCaja1'),
+        activoTeslaBase('actCaja1', {
+          codigo: 'TES-CAJ-01',
+          nombre: 'Caja Comunicaciones 1',
+          es_caja: true,
+          categoria: 'Caja',
+          contenido_esperado: ['4 Radios VHF', '4 Baterías', '2 Cargadores'],
+          ciclos_bateria: null,
+        }),
+      ),
+    );
+  });
+
+  test('R06-03: Brigadista intenta crear activo falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_activos/actBrigFail'),
+        activoTeslaBase('actBrigFail', {
+          creado_por_uid: 'uBrigTesla',
+          actualizado_por_uid: 'uBrigTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R06-04: Usuario de Socorros falla al leer activos', async () => {
+    await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_activos/actDisp1')));
+    await assertFails(getDocs(collection(db('uJefeSocorros'), 'tesla_activos')));
+  });
+
+  test('R06-05: Jefe edita ficha e incrementa qr_version (1 -> 2)', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actDisp1'), {
+        qr_version: 2,
+        notas: 'Etiqueta QR reimpresa',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-06: Jefe intenta bajar qr_version (2 -> 1) falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actQrV2'), {
+        qr_version: 1,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-07: Intentar poner estado Prestado con prestamo_vigente: null falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actDisp1'), {
+        estado: 'Prestado',
+        prestamo_vigente: null,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-08: Intentar poner estado Disponible con falla_abierta_id != null falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_activos/actConFalla'), {
+        estado: 'Disponible',
+        falla_abierta_id: 'fallaAb1',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-09: Brigadista intenta poner activo en Baja falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'tesla_activos/actDisp1'), {
+        estado: 'Baja',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-10: Admin intenta delete activo falla', async () => {
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_activos/actDisp1')));
+  });
+
+  // ── Préstamos y transferencias (12) ────────────────────────────────────────
+
+  test('R06-11: Brigadista Tesla ejecuta batch de salida válido de 3 docs', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestSalida1'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestSalida1'),
+      prestamoTeslaBase('prestSalida1', 'actDisp1', { activo_codigo: 'TES-RAD-01' }),
+    );
+    b.set(
+      doc(f, 'tesla_movimientos_activo/movSalida1'),
+      movimientoActivoBase('movSalida1', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        tipo: 'Salida',
+        prestamo_id: 'prestSalida1',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-12: Brigadista intenta prestar activo con falla_abierta_id != null falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actConFalla'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestConFalla'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestConFalla'),
+      prestamoTeslaBase('prestConFalla', 'actConFalla', { activo_codigo: 'TES-RAD-03' }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R06-13: Brigadista crea préstamo Externo con responsable_info y avala_uid propio', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestExt1', {
+        responsable_tipo: 'Externo',
+        responsable_uid: null,
+        responsable_nombre: 'Protección Civil Estatal',
+      }),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestExt1'),
+      prestamoTeslaBase('prestExt1', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        contexto_uso: 'Externo',
+        responsable_tipo: 'Externo',
+        responsable_uid: null,
+        responsable_nombre: 'Protección Civil Estatal',
+        responsable_info: 'Unidad PC-14 · Tel 3121002000',
+        avala_uid: 'uBrigTesla',
+        avala_nombre: 'Brigadista Tesla',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-14: Préstamo Externo sin responsable_info falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      prestamo_vigente: prestamoResumenValido('prestExtFail', {
+        responsable_tipo: 'Externo',
+        responsable_uid: null,
+        responsable_nombre: 'Externo Sin Info',
+      }),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_prestamos/prestExtFail'),
+      prestamoTeslaBase('prestExtFail', 'actDisp1', {
+        activo_codigo: 'TES-RAD-01',
+        contexto_uso: 'Externo',
+        responsable_tipo: 'Externo',
+        responsable_uid: null,
+        responsable_nombre: 'Externo Sin Info',
+        responsable_info: '',
+      }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R06-15: Brigadista ejecuta transferencia en campo de 3 docs', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      prestamo_vigente: prestamoResumenValido('prestAct1', {
+        responsable_uid: 'uBrigTeslaRadio',
+        responsable_nombre: 'Operador Radio 1',
+      }),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      responsable_tipo: 'BUPC',
+      responsable_uid: 'uBrigTeslaRadio',
+      responsable_nombre: 'Operador Radio 1',
+      responsable_info: '',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_movimientos_activo/movTransf1'),
+      movimientoActivoBase('movTransf1', 'actPrest1', {
+        activo_codigo: 'TES-RAD-04',
+        tipo: 'Transferencia',
+        prestamo_id: 'prestAct1',
+        detalle: 'Transferido en campo a Operador Radio 1',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-16: Brigadista registra regreso normal con checklist (cierre_sin_checklist: false)', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      estado_fisico: 'Bueno',
+      ciclos_bateria: 13,
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      estado: 'Devuelto',
+      fecha_regreso: serverTimestamp(),
+      checklist_regreso: [{ item: 'Antena', ok: true }, { item: 'Batería', ok: true }],
+      cierre_sin_checklist: false,
+      regreso_observaciones: 'Entregado completo',
+      recibido_por_uid: 'uBrigTesla',
+      recibido_por_nombre: 'Brigadista Tesla',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_movimientos_activo/movReg1'),
+      movimientoActivoBase('movReg1', 'actPrest1', {
+        activo_codigo: 'TES-RAD-04',
+        tipo: 'Regreso',
+        prestamo_id: 'prestAct1',
+        detalle: 'Regreso completo con checklist',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-17: Brigadista intenta cierre forzado (cierre_sin_checklist: true) falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      estado: 'Devuelto',
+      fecha_regreso: serverTimestamp(),
+      cierre_sin_checklist: true,
+      regreso_observaciones: 'Cierre sin checklist no autorizado',
+      recibido_por_uid: 'uBrigTesla',
+      recibido_por_nombre: 'Brigadista Tesla',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R06-18: Jefe ejecuta cierre forzado sin checklist con motivo', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      estado: 'Devuelto',
+      fecha_regreso: serverTimestamp(),
+      cierre_sin_checklist: true,
+      regreso_observaciones: 'Verificado físicamente por Jefe al cierre de guardia',
+      recibido_por_uid: 'uJefeTesla',
+      recibido_por_nombre: 'Jefe Tesla',
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-19: Jefe anula préstamo activo', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_prestamos/prestAct1'), {
+      estado: 'Anulado',
+      fecha_regreso: serverTimestamp(),
+      cierre_sin_checklist: true,
+      regreso_observaciones: 'Error de captura al asignar código de radio',
+      recibido_por_uid: 'uJefeTesla',
+      recibido_por_nombre: 'Jefe Tesla',
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-20: Intentar editar préstamo ya Devuelto falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_prestamos/prestDev1'), {
+        regreso_observaciones: 'Alterado después de cerrado',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-21: Brigadista intenta create préstamo sin actualizar activo.prestamo_vigente falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_prestamos/prestSolo'),
+        prestamoTeslaBase('prestSolo', 'actDisp1', { activo_codigo: 'TES-RAD-01' }),
+      ),
+    );
+  });
+
+  test('R06-22: Intentar delete préstamo falla', async () => {
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_prestamos/prestDev1')));
+  });
+
+  // ── Movimientos (4) ────────────────────────────────────────────────────────
+
+  test('R06-23: Brigadista crea movimiento Salida', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_movimientos_activo/movBrigSal'),
+        movimientoActivoBase('movBrigSal', 'actDisp1', { tipo: 'Salida' }),
+      ),
+    );
+  });
+
+  test('R06-24: Brigadista intenta crear movimiento Baja o Conteo falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_movimientos_activo/movBrigBaja'),
+        movimientoActivoBase('movBrigBaja', 'actDisp1', { tipo: 'Baja' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_movimientos_activo/movBrigConteo'),
+        movimientoActivoBase('movBrigConteo', 'actDisp1', { tipo: 'Conteo' }),
+      ),
+    );
+  });
+
+  test('R06-25: Jefe crea movimiento Conteo', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_movimientos_activo/movJefeConteo'),
+        movimientoActivoBase('movJefeConteo', 'actDisp1', {
+          tipo: 'Conteo',
+          detalle: 'Conteo mensual verificado',
+          actor_uid: 'uJefeTesla',
+          actor_nombre: 'Jefe Tesla',
+        }),
+      ),
+    );
+  });
+
+  test('R06-26: Admin intenta update o delete movimiento falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_movimientos_activo/movBase1'), {
+        detalle: 'Detalle modificado',
+      }),
+    );
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_movimientos_activo/movBase1')));
+  });
+
+  // ── Fallas (6) ─────────────────────────────────────────────────────────────
+
+  test('R06-27: Brigadista reporta falla y pasa activo Disponible -> En revisión en batch', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'tesla_fallas/fallaNueva1'),
+      fallaActivoBase('fallaNueva1', 'actDisp1', { activo_codigo: 'TES-RAD-01' }),
+    );
+    b.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'En revisión',
+      falla_abierta_id: 'fallaNueva1',
+      estado_fisico: 'Dañado',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-28: Brigadista reporta falla sobre activo Prestado sin sacarlo de Prestado', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'tesla_fallas/fallaEnPrest1'),
+      fallaActivoBase('fallaEnPrest1', 'actPrest1', {
+        activo_codigo: 'TES-RAD-04',
+        prestamo_origen_id: 'prestAct1',
+      }),
+    );
+    b.update(doc(f, 'tesla_activos/actPrest1'), {
+      estado: 'Prestado',
+      falla_abierta_id: 'fallaEnPrest1',
+      estado_fisico: 'Desgaste',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-29: Brigadista intenta resolver falla falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'tesla_fallas/fallaAb1'), {
+        estado: 'Resuelta',
+        resolucion: 'Intento de brigadista',
+        resuelto_por_uid: 'uBrigTesla',
+        resuelto_en: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-30: Jefe actualiza falla a En reparacion', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_fallas/fallaAb1'), {
+        estado: 'En reparacion',
+        diagnostico: 'Conector PTT flojo, requiere soldadura',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06-31: Jefe resuelve falla (Resuelta) con resolución y regresa activo a Disponible', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_fallas/fallaAb1'), {
+      estado: 'Resuelta',
+      resolucion: 'Se reemplazó microswitch PTT y se probó transmisión',
+      resuelto_por_uid: 'uJefeTesla',
+      resuelto_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_activos/actConFalla'), {
+      estado: 'Disponible',
+      estado_fisico: 'Bueno',
+      falla_abierta_id: null,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06-32: Jefe intenta cerrar falla Resuelta sin texto de resolucion falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_fallas/fallaAb1'), {
+        estado: 'Resuelta',
+        resolucion: '',
+        resuelto_por_uid: 'uJefeTesla',
+        resuelto_en: serverTimestamp(),
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  // ── Media N0 (4) ───────────────────────────────────────────────────────────
+
+  test('R06-33: Brigadista sube WebP <= 700 KB', async () => {
+    await assertSucceeds(
+      setDoc(doc(db('uBrigTesla'), 'tesla_media/medOk1'), mediaTeslaBase('medOk1')),
+    );
+  });
+
+  test("R06-34: Subir archivo con mime_type 'image/png' o > 700 KB falla", async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_media/medPngFail'),
+        mediaTeslaBase('medPngFail', { mime_type: 'image/png' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_media/medBigFail'),
+        mediaTeslaBase('medBigFail', { data_base64: 'A'.repeat(716801) }),
+      ),
+    );
+  });
+
+  test('R06-35: list sobre tesla_media incluso Admin falla', async () => {
+    await assertFails(getDocs(collection(db('uAdminCap'), 'tesla_media')));
+  });
+
+  test('R06-36: Brigadista intenta delete media falla y Jefe elimina media', async () => {
+    await assertFails(deleteDoc(doc(db('uBrigTesla'), 'tesla_media/medBase1')));
+    await assertSucceeds(deleteDoc(doc(db('uJefeTesla'), 'tesla_media/medBase1')));
+  });
+});
