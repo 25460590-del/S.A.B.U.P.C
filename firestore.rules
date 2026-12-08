@@ -558,6 +558,241 @@ service cloud.firestore {
           && cadena(s.eventos_relacionados, 0, 500);
     }
 
+    // -------------------------------------------------------------
+    // Helpers RFC-06 para S.T.B.U.P.C (Inventario TESLA, Préstamos, Fallas y Media N0)
+    // -------------------------------------------------------------
+
+    // Resumen embebido de préstamo vigente en tesla_activos/{activoId}.
+    function esPrestamoVigenteResumenValido(p) {
+      let campos = ['prestamo_id', 'libro', 'responsable_tipo', 'responsable_uid',
+                    'responsable_nombre', 'operativo_id', 'fecha_salida_local'];
+      return p == null
+          || (p is map
+              && p.keys().hasAll(campos)
+              && p.keys().hasOnly(campos)
+              && cadena(p.prestamo_id, 1, 128)
+              && p.libro in ['TESLA', 'OPERATIVO_CANDADO']
+              && p.responsable_tipo in ['BUPC', 'Externo']
+              && cadenaONull(p.responsable_uid, 1, 128)
+              && cadena(p.responsable_nombre, 1, 160)
+              && cadenaONull(p.operativo_id, 1, 128)
+              && cadena(p.fecha_salida_local, 10, 20));
+    }
+
+    // Coherencia entre estado del activo y existencia de prestamo_vigente.
+    function coherenciaEstadoPrestamo(d) {
+      return (d.estado == 'Prestado' && d.prestamo_vigente != null)
+          || (d.estado != 'Prestado' && d.prestamo_vigente == null);
+    }
+
+    // Verifica que el préstamo exista tras la transacción/batch en estado 'Activo'.
+    function prestamoAfterEstaActivo(prestamoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado == 'Activo';
+    }
+
+    // Verifica que el préstamo exista tras el batch en estado 'Activo' y pertenezca al activoId.
+    function prestamoAfterActivoDeActivo(prestamoId, activoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado == 'Activo'
+          && getAfter(pPath).data.activo_id == activoId;
+    }
+
+    // Verifica que el préstamo exista tras el batch como devuelto con checklist completo.
+    function prestamoAfterDevueltoConChecklist(prestamoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado in ['Devuelto', 'Devuelto con incidencia']
+          && getAfter(pPath).data.cierre_sin_checklist == false;
+    }
+
+    // Sub-regla de actualización administrativa (Jefe Tesla / Admin) sobre tesla_activos.
+    function puedeActualizarActivoAdmin(d) {
+      return d.qr_version >= resource.data.qr_version
+          && !(resource.data.estado != 'Prestado'
+               && d.estado == 'Prestado'
+               && d.falla_abierta_id != null)
+          && (d.estado != 'Disponible' || d.falla_abierta_id == null)
+          && (d.estado != 'Prestado'
+              || (d.prestamo_vigente != null
+                  && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id)));
+    }
+
+    // Transición atómica de salida operativa (Disponible -> Prestado) por Tesla Activo.
+    function esSalidaActivoValida(d, activoId, changed) {
+      return resource.data.estado == 'Disponible'
+          && resource.data.falla_abierta_id == null
+          && d.estado == 'Prestado'
+          && d.prestamo_vigente != null
+          && changed.hasOnly(['estado', 'prestamo_vigente',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterActivoDeActivo(d.prestamo_vigente.prestamo_id, activoId);
+    }
+
+    // Transición atómica de transferencia de responsable sobre préstamo vigente por Tesla Activo.
+    function esTransferenciaActivoValida(d, changed) {
+      return resource.data.estado == 'Prestado'
+          && d.estado == 'Prestado'
+          && resource.data.prestamo_vigente != null
+          && d.prestamo_vigente != null
+          && d.prestamo_vigente.prestamo_id == resource.data.prestamo_vigente.prestamo_id
+          && changed.hasOnly(['prestamo_vigente',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id);
+    }
+
+    // Transición atómica de regreso operativo (Prestado -> Disponible | En revisión) por Tesla Activo.
+    function esRegresoActivoValido(d, changed) {
+      return resource.data.estado == 'Prestado'
+          && resource.data.prestamo_vigente != null
+          && d.estado in ['Disponible', 'En revisión']
+          && (d.estado != 'Disponible' || d.falla_abierta_id == null)
+          && (d.falla_abierta_id == null
+              || d.falla_abierta_id == resource.data.falla_abierta_id
+              || existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id)))
+          && changed.hasOnly(['estado', 'prestamo_vigente',
+                              'falla_abierta_id', 'estado_fisico',
+                              'ciclos_bateria',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterDevueltoConChecklist(resource.data.prestamo_vigente.prestamo_id);
+    }
+
+    // Transición atómica de reporte de falla sobre un activo por Tesla Activo.
+    function esReporteFallaActivoValido(d, changed) {
+      return resource.data.estado in ['Disponible', 'Prestado', 'En revisión', 'Mantenimiento']
+          && d.falla_abierta_id is string
+          && (resource.data.estado == 'Prestado'
+              ? d.estado == 'Prestado'
+              : d.estado == 'En revisión')
+          && changed.hasOnly(['estado', 'falla_abierta_id', 'estado_fisico',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id));
+    }
+
+    // Evaluación unificada de rol sobre perfil ya leído para actualización de tesla_activos.
+    function puedeActualizarActivoTeslaConPerfil(p, d, activoId, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return ((esJefe || esAdmin) && puedeActualizarActivoAdmin(d))
+          || (esTesla
+              && (esSalidaActivoValida(d, activoId, changed)
+                  || esTransferenciaActivoValida(d, changed)
+                  || esRegresoActivoValido(d, changed)
+                  || esReporteFallaActivoValido(d, changed)));
+    }
+
+    // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_activos.
+    function puedeActualizarActivoTeslaPorRol(d, activoId, changed) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarActivoTeslaConPerfil(get(uPath).data, d, activoId, changed);
+    }
+
+    // Actualización unificada de tesla_activos/{activoId} (calcula changed y lee perfil 1 vez).
+    function puedeActualizarActivoTesla(d, activoId) {
+      let changed = camposCambiados();
+      return isSignedIn()
+          && !changed.hasAny(['id', 'version_esquema', 'creado_por_uid', 'creado_en'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && esActivoTeslaValido(d, activoId)
+          && puedeActualizarActivoTeslaPorRol(d, activoId, changed);
+    }
+
+    // Verifica que el activo quede en estado 'Prestado' apuntando a prestamoId tras el batch.
+    function activoAfterConPrestamo(activoId, prestamoId) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && getAfter(aPath).data.estado == 'Prestado'
+          && getAfter(aPath).data.prestamo_vigente != null
+          && getAfter(aPath).data.prestamo_vigente.prestamo_id == prestamoId;
+    }
+
+    // Verifica que el activo siga 'Prestado' con el nuevo responsable_nombre tras el batch.
+    function activoAfterConResponsable(activoId, responsableNombre) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && getAfter(aPath).data.estado == 'Prestado'
+          && getAfter(aPath).data.prestamo_vigente != null
+          && getAfter(aPath).data.prestamo_vigente.responsable_nombre == responsableNombre;
+    }
+
+    // Verifica que el activo quede liberado (estado != 'Prestado' y prestamo_vigente == null).
+    function activoAfterSinPrestamo(activoId) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && getAfter(aPath).data.estado != 'Prestado'
+          && getAfter(aPath).data.prestamo_vigente == null;
+    }
+
+    // Sub-reglas de actualización de tesla_prestamos/{prestamoId}.
+    function puedeTransferirPrestamo(d, changed) {
+      return d.estado == 'Activo'
+          && d.cierre_sin_checklist == false
+          && changed.hasOnly(['responsable_tipo', 'responsable_uid',
+                              'responsable_nombre', 'responsable_info',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && activoAfterConResponsable(resource.data.activo_id, d.responsable_nombre);
+    }
+
+    function puedeRegresarPrestamoNormal(d) {
+      return d.estado in ['Devuelto', 'Devuelto con incidencia']
+          && d.cierre_sin_checklist == false
+          && d.fecha_regreso == request.time
+          && d.recibido_por_uid == request.auth.uid
+          && cadena(d.recibido_por_nombre, 1, 160)
+          && activoAfterSinPrestamo(resource.data.activo_id);
+    }
+
+    function puedeCerrarPrestamoForzado(d) {
+      return d.estado in ['Devuelto', 'Devuelto con incidencia', 'Anulado', 'Extraviado']
+          && d.fecha_regreso == request.time
+          && d.recibido_por_uid == request.auth.uid
+          && cadena(d.recibido_por_nombre, 1, 160)
+          && cadena(d.regreso_observaciones, 3, 500)
+          && activoAfterSinPrestamo(resource.data.activo_id);
+    }
+
+    // Evaluación unificada de rol sobre perfil ya leído para actualización de tesla_prestamos.
+    function puedeActualizarPrestamoConPerfil(p, d, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return ((esTesla || esAdmin)
+              && (puedeTransferirPrestamo(d, changed)
+                  || puedeRegresarPrestamoNormal(d)))
+          || ((esJefe || esAdmin)
+              && puedeCerrarPrestamoForzado(d));
+    }
+
+    // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_prestamos.
+    function puedeActualizarPrestamoPorRol(d, changed) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarPrestamoConPerfil(get(uPath).data, d, changed);
+    }
+
+    // Actualización unificada de tesla_prestamos/{prestamoId} (calcula changed y lee perfil 1 vez).
+    function puedeActualizarPrestamo(d, prestamoId) {
+      let changed = camposCambiados();
+      return isSignedIn()
+          && resource.data.estado == 'Activo'
+          && !changed.hasAny(['id', 'activo_id', 'activo_codigo',
+                              'activo_nombre', 'es_caja',
+                              'contexto_uso', 'fecha_salida',
+                              'hora_salida_local', 'avala_uid',
+                              'avala_nombre', 'creado_por_uid'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && esPrestamoTeslaValido(d, prestamoId)
+          && puedeActualizarPrestamoPorRol(d, changed);
+    }
+
     // ¿El mapa d pertenece a la ayudantía activa ay (distinta de 'Ninguna')?
     // Compatible tanto con getDoc sobre documentos legados sin campo 'ayudantia'
     // como con el analizador estático de consultas list usando
@@ -2389,6 +2624,189 @@ service cloud.firestore {
           && d.actualizado_por_uid == request.auth.uid;
     }
 
+    // -------------------------------------------------------------
+    // Validadores de dominio RFC-06 (Inventario TESLA, Préstamos, Fallas y Media N0)
+    // -------------------------------------------------------------
+
+    // Valida un activo del inventario TESLA (25 campos exactos; create Y update).
+    function esActivoTeslaValido(d, activoId) {
+      let campos = ['id', 'codigo', 'nombre', 'es_caja', 'categoria',
+                    'marca_modelo', 'numero_serie', 'ayudantia_duena', 'estado',
+                    'estado_fisico', 'falla_abierta_id', 'caja_id',
+                    'contenido_esperado', 'prestamo_vigente', 'qr_version',
+                    'ciclos_bateria', 'ultimo_conteo_en', 'foto_media_id',
+                    'notas', 'extras', 'version_esquema', 'creado_por_uid',
+                    'creado_en', 'actualizado_por_uid', 'actualizado_en'];
+      let keys = d.keys();
+      return keys.hasAll(campos)
+          && keys.hasOnly(campos)
+          && d.id == activoId
+          && cadena(d.codigo, 3, 40)
+          && cadena(d.nombre, 1, 120)
+          && d.es_caja is bool
+          && d.categoria in ['Radio', 'Bateria', 'Cargador', 'Antena',
+                             'Accesorio', 'Caja', 'Herramienta', 'Otro']
+          && cadenaMax(d.marca_modelo, 100)
+          && cadenaMax(d.numero_serie, 80)
+          && d.ayudantia_duena in ['Tesla', 'Logistica', 'Socorros', 'BUPC']
+          && d.estado in ['Disponible', 'Prestado', 'En revisión',
+                          'Mantenimiento', 'Baja', 'Extraviado']
+          && d.estado_fisico in ['Optimo', 'Bueno', 'Desgaste', 'Dañado']
+          && cadenaONull(d.falla_abierta_id, 1, 128)
+          && cadenaONull(d.caja_id, 1, 128)
+          && d.contenido_esperado is list
+          && d.contenido_esperado.size() <= 40
+          && esPrestamoVigenteResumenValido(d.prestamo_vigente)
+          && coherenciaEstadoPrestamo(d)
+          && d.qr_version is int
+          && d.qr_version >= 1
+          && d.qr_version <= 999
+          && (d.ciclos_bateria == null
+              || (d.ciclos_bateria is int
+                  && d.ciclos_bateria >= 0
+                  && d.ciclos_bateria <= 5000))
+          && (d.ultimo_conteo_en == null || d.ultimo_conteo_en is timestamp)
+          && cadenaONull(d.foto_media_id, 1, 128)
+          && cadenaMax(d.notas, 500)
+          && esExtrasValido(d.extras)
+          && d.version_esquema == 1
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida un préstamo de activo TESLA (32 campos exactos; create Y update).
+    function esPrestamoTeslaValido(d, prestamoId) {
+      let campos = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                    'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                    'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                    'responsable_uid', 'responsable_nombre', 'responsable_info',
+                    'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                    'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                    'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                    'regreso_observaciones', 'regreso_media_id',
+                    'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                    'creado_por_uid', 'actualizado_por_uid', 'actualizado_en'];
+      let keys = d.keys();
+      return keys.hasAll(campos)
+          && keys.hasOnly(campos)
+          && d.id == prestamoId
+          && cadena(d.activo_id, 1, 128)
+          && cadena(d.activo_codigo, 3, 40)
+          && cadena(d.activo_nombre, 1, 120)
+          && d.es_caja is bool
+          && d.contexto_uso in ['Operativo', 'Guardia', 'Practica',
+                                'Mantenimiento', 'Externo']
+          && cadenaONull(d.evento_id, 1, 128)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadenaONull(d.asistencia_id, 1, 128)
+          && cadenaONull(d.equipo_turno_id, 1, 128)
+          && cadena(d.responsable_nombre, 1, 160)
+          && cadenaMax(d.responsable_info, 200)
+          && ((d.responsable_tipo == 'BUPC' && cadenaONull(d.responsable_uid, 1, 128))
+              || (d.responsable_tipo == 'Externo'
+                  && d.responsable_uid == null
+                  && d.responsable_info.size() >= 3))
+          && cadena(d.avala_uid, 1, 128)
+          && cadena(d.avala_nombre, 1, 160)
+          && d.estado in ['Activo', 'Devuelto', 'Devuelto con incidencia',
+                          'Anulado', 'Extraviado']
+          && cadena(d.hora_salida_local, 10, 20)
+          && d.fecha_salida is timestamp
+          && cadenaONull(d.fecha_vencimiento_local, 10, 20)
+          && (d.fecha_regreso == null || d.fecha_regreso is timestamp)
+          && cadenaMax(d.motivo, 300)
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() <= 40
+          && d.cierre_sin_checklist is bool
+          && cadenaMax(d.regreso_observaciones, 500)
+          && cadenaONull(d.regreso_media_id, 1, 128)
+          && cadenaONull(d.recibido_por_uid, 1, 128)
+          && cadenaONull(d.recibido_por_nombre, 1, 160)
+          && esExtrasValido(d.extras)
+          && cadena(d.creado_por_uid, 1, 128)
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida un movimiento inmutable del kardex de activos (13 campos exactos; solo create).
+    function esMovimientoActivoValido(d, movimientoId) {
+      let campos = ['id', 'activo_id', 'activo_codigo', 'tipo', 'prestamo_id',
+                    'falla_id', 'operativo_id', 'evento_id', 'detalle',
+                    'actor_uid', 'actor_nombre', 'extras', 'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == movimientoId
+          && cadena(d.activo_id, 1, 128)
+          && cadena(d.activo_codigo, 3, 40)
+          && d.tipo in ['Alta', 'Salida', 'Regreso', 'Transferencia', 'Falla',
+                        'Reparacion', 'Mantenimiento', 'Conteo',
+                        'ReimpresionQR', 'Baja', 'Extravio', 'Ajuste']
+          && cadenaONull(d.prestamo_id, 1, 128)
+          && cadenaONull(d.falla_id, 1, 128)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadenaONull(d.evento_id, 1, 128)
+          && cadena(d.detalle, 1, 400)
+          && cadena(d.actor_uid, 1, 128)
+          && cadena(d.actor_nombre, 1, 160)
+          && esExtrasValido(d.extras)
+          && d.creado_en is timestamp;
+    }
+
+    // Valida una falla de activo TESLA (19 campos exactos; create Y update).
+    function esFallaActivoValida(d, fallaId) {
+      let campos = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                    'prestamo_origen_id', 'severidad', 'estado', 'descripcion',
+                    'media_id', 'diagnostico', 'resolucion', 'reportado_por_uid',
+                    'reportado_por_nombre', 'reportado_en', 'resuelto_por_uid',
+                    'resuelto_en', 'extras', 'actualizado_por_uid',
+                    'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == fallaId
+          && cadena(d.activo_id, 1, 128)
+          && cadena(d.activo_codigo, 3, 40)
+          && cadena(d.activo_nombre, 1, 120)
+          && cadenaONull(d.prestamo_origen_id, 1, 128)
+          && d.severidad in ['Leve', 'Media', 'Critica']
+          && d.estado in ['Abierta', 'En diagnostico', 'En reparacion',
+                          'Resuelta', 'Irreparable']
+          && cadena(d.descripcion, 3, 600)
+          && cadenaONull(d.media_id, 1, 128)
+          && cadena(d.diagnostico, 0, 600)
+          && cadena(d.resolucion, 0, 600)
+          && cadena(d.reportado_por_uid, 1, 128)
+          && cadena(d.reportado_por_nombre, 1, 160)
+          && d.reportado_en is timestamp
+          && cadenaONull(d.resuelto_por_uid, 1, 128)
+          && (d.resuelto_en == null || d.resuelto_en is timestamp)
+          && esExtrasValido(d.extras)
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida un documento de media WebP N0 (8 campos exactos; solo create).
+    function esMediaTeslaValida(d, mediaId) {
+      let campos = ['id', 'entidad_tipo', 'entidad_id', 'mime_type',
+                    'data_base64', 'bytes_originales', 'creado_por_uid',
+                    'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == mediaId
+          && d.entidad_tipo in ['activo', 'falla', 'regreso', 'maquinaria']
+          && cadena(d.entidad_id, 1, 128)
+          && d.mime_type == 'image/webp'
+          && d.data_base64 is string
+          && d.data_base64.size() >= 1
+          && d.data_base64.size() <= 716800
+          && d.bytes_originales is int
+          && d.bytes_originales >= 1
+          && d.bytes_originales <= 20000000
+          && d.creado_por_uid == request.auth.uid
+          && d.creado_en == request.time;
+    }
+
     // =============================================================
     // usuarios/{uid}
     // =============================================================
@@ -3333,6 +3751,163 @@ service cloud.firestore {
 
       // Eliminación prohibida.
       allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_activos/{activoId} (RFC-06: Inventario TESLA)
+    // =============================================================
+    match /tesla_activos/{activoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: exclusiva de Jefe Tesla Activo o Administrador Activo,
+      // en estado inicial 'Disponible' o 'Mantenimiento', sin préstamo ni falla.
+      allow create: if (esJefeTesla() || esAdminActivo())
+                    && esActivoTeslaValido(request.resource.data, activoId)
+                    && request.resource.data.estado in ['Disponible', 'Mantenimiento']
+                    && request.resource.data.prestamo_vigente == null
+                    && request.resource.data.falla_abierta_id == null
+                    && request.resource.data.qr_version == 1
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time;
+
+      // Actualización:
+      // (a) Jefe Tesla / Admin Activo: gestión administrativa con invariantes de QR, falla y préstamo.
+      // (b) Integrante Tesla Activo: únicamente transiciones atómicas de salida, transferencia,
+      //     regreso con checklist o reporte de falla.
+      allow update: if puedeActualizarActivoTesla(request.resource.data, activoId);
+
+      // Nunca se eliminan activos del inventario (se dan de baja lógica).
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_prestamos/{prestamoId} (RFC-06: Préstamos TESLA)
+    // =============================================================
+    match /tesla_prestamos/{prestamoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta atómica: Tesla Activo o Administrador Activo, estado inicial 'Activo',
+      // desacoplado de candado operativo (asistencia_id/equipo_turno_id == null)
+      // y coherente con el activo en el mismo batch.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esPrestamoTeslaValido(request.resource.data, prestamoId)
+                    && request.resource.data.estado == 'Activo'
+                    && request.resource.data.fecha_regreso == null
+                    && request.resource.data.cierre_sin_checklist == false
+                    && request.resource.data.checklist_regreso.size() == 0
+                    && request.resource.data.recibido_por_uid == null
+                    && request.resource.data.recibido_por_nombre == null
+                    && request.resource.data.asistencia_id == null
+                    && request.resource.data.equipo_turno_id == null
+                    && request.resource.data.avala_uid == request.auth.uid
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.fecha_salida == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && activoAfterConPrestamo(request.resource.data.activo_id, prestamoId);
+
+      // Actualización únicamente mientras el préstamo permanezca 'Activo':
+      // (a) Transferencia de responsable;
+      // (b) Regreso normal con checklist completo;
+      // (c) Cierre forzado / anulación / extravío exclusivo de Jefe Tesla o Admin.
+      allow update: if puedeActualizarPrestamo(request.resource.data, prestamoId);
+
+      // Nunca se eliminan registros de préstamo.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_movimientos_activo/{movimientoId} (RFC-06: Kardex inmutable)
+    // =============================================================
+    match /tesla_movimientos_activo/{movimientoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo (solo movimientos operativos Salida/Regreso/Transferencia/Falla)
+      // o Jefe Tesla / Administrador Activo (todos los tipos del catálogo).
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esMovimientoActivoValido(request.resource.data, movimientoId)
+                    && request.resource.data.actor_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && (request.resource.data.tipo in ['Salida', 'Regreso',
+                                                       'Transferencia', 'Falla']
+                        || esJefeTesla()
+                        || esAdminActivo());
+
+      // Inmutable: nunca se edita ni se elimina.
+      allow update, delete: if false;
+    }
+
+    // =============================================================
+    // tesla_fallas/{fallaId} (RFC-06: Reporte y resolución de fallas)
+    // =============================================================
+    match /tesla_fallas/{fallaId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo o Administrador Activo, en estado inicial 'Abierta'
+      // y vinculada a un activo existente en tesla_activos.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esFallaActivoValida(request.resource.data, fallaId)
+                    && request.resource.data.estado == 'Abierta'
+                    && request.resource.data.resuelto_por_uid == null
+                    && request.resource.data.resuelto_en == null
+                    && request.resource.data.reportado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.reportado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && exists(/databases/$(database)/documents/tesla_activos/$(request.resource.data.activo_id));
+
+      // Actualización: exclusiva de Jefe Tesla Activo o Administrador Activo
+      // mientras la falla siga abierta/en proceso; sella resolución al cerrarla.
+      allow update: if (esJefeTesla() || esAdminActivo())
+                    && resource.data.estado in ['Abierta', 'En diagnostico', 'En reparacion']
+                    && esFallaActivoValida(request.resource.data, fallaId)
+                    && !camposCambiados().hasAny(['id', 'activo_id', 'activo_codigo',
+                                                  'activo_nombre', 'prestamo_origen_id',
+                                                  'reportado_por_uid',
+                                                  'reportado_por_nombre', 'reportado_en'])
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_en == request.time
+                    && (request.resource.data.estado in ['Resuelta', 'Irreparable']
+                        ? (request.resource.data.resuelto_por_uid == request.auth.uid
+                           && request.resource.data.resuelto_en == request.time
+                           && cadena(request.resource.data.resolucion, 3, 600))
+                        : (request.resource.data.resuelto_por_uid == null
+                           && request.resource.data.resuelto_en == null));
+
+      // Nunca se eliminan reportes de falla.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_media/{mediaId} (RFC-06: Media WebP N0 sin Storage)
+    // =============================================================
+    match /tesla_media/{mediaId} {
+
+      // Listado prohibido: únicamente lectura directa por ID.
+      allow list: if false;
+
+      // Lectura individual: integrante Tesla Activo o Administrador Activo.
+      allow get: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo o Administrador Activo con formato image/webp acotado.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esMediaTeslaValida(request.resource.data, mediaId);
+
+      // Inmutable en contenido: no se permite actualizar.
+      allow update: if false;
+
+      // Eliminación: exclusiva de Jefe Tesla Activo o Administrador Activo.
+      allow delete: if esJefeTesla() || esAdminActivo();
     }
 
     // Todo lo demás está denegado por defecto (no hay más reglas "allow").
