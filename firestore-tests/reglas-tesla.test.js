@@ -13,10 +13,14 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  deleteDoc,
   collection,
   getDocs,
   query,
   where,
+  orderBy,
+  writeBatch,
+  arrayUnion,
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
@@ -371,4 +375,1142 @@ test('T21: uJefeTesla NO puede escribir en colección no declarada tesla_config/
       actualizado_en: serverTimestamp(),
     }),
   );
+});
+
+// -----------------------------------------------------------------------------
+// Suite RFC-02: Núcleo CECOM, Turnos y Radio v2 (T22 - T59)
+// -----------------------------------------------------------------------------
+
+function eventoCecomBase(id, extra = {}) {
+  return {
+    id,
+    tipo: 'Guardia',
+    titulo: `Guardia CECOM ${id}`,
+    operativo_id: null,
+    operativo_nombre: null,
+    estado: 'Abierta',
+    turno_activo_id: null,
+    respaldo_confirmado: false,
+    abierto_por_uid: 'uJefeTesla',
+    abierto_por_nombre: 'Jefe Tesla',
+    abierto_en: serverTimestamp(),
+    cerrado_por_uid: null,
+    cerrado_por_nombre: null,
+    cerrado_en: null,
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function turnoCecomBase(eventoId, turnoId, extra = {}) {
+  return {
+    id: turnoId,
+    evento_id: eventoId,
+    estado: 'Activo',
+    operadores_uids: ['uBrigTeslaRadio'],
+    operadores_claves: ['TESLA-101'],
+    relevo_de: null,
+    entrega: null,
+    abierto_por_uid: 'uBrigTeslaRadio',
+    abierto_en: serverTimestamp(),
+    cerrado_por_uid: null,
+    cerrado_en: null,
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function entregaTurnoValida(actorUid, actorNombre) {
+  return {
+    pendientes: 'Sin novedades críticas',
+    notas: 'Entrega normal de frecuencia',
+    entregado_por_uid: actorUid,
+    entregado_por_nombre: actorNombre,
+    entregado_en: serverTimestamp(),
+  };
+}
+
+function canalRadioV2Base(id, extra = {}) {
+  return {
+    id,
+    operativo_id: null,
+    nombre_canal: 'CECOM Guardia',
+    frecuencia_etiqueta: 'CH-1',
+    unidades_participantes: ['CECOM', 'TESLA-101'],
+    creado_por: 'Operador Tesla',
+    creado_por_uid: 'uBrigTeslaRadio',
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+    evento_id: 'evGuardia',
+    app_origen: 'STBUPC',
+    ...extra,
+  };
+}
+
+function registroRadioV2Base(id, extra = {}) {
+  return {
+    id,
+    canal_id: 'canalV2Guardia',
+    operativo_id: null,
+    hora_original: '14:30:00',
+    origen: 'TESLA-101',
+    destinos: ['CECOM'],
+    actividades: '70 51R en base',
+    registrado_por: 'Operador Tesla',
+    registrado_por_uid: 'uBrigTeslaRadio',
+    fue_editado: false,
+    actividad_original_respaldo: null,
+    editado_en: null,
+    editado_por: null,
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+    evento_id: 'evGuardia',
+    turno_id: 'turnoGuardia1',
+    operador_clave: 'TESLA-101',
+    claves_detectadas: ['70', '51R'],
+    requiere_seguimiento: false,
+    atendido_en: null,
+    atendido_por: null,
+    atendido_por_uid: null,
+    triage_pendiente: false,
+    triage_id: null,
+    editado_por_uid: null,
+    motivo_edicion: null,
+    extras: null,
+    version_esquema: 2,
+    app_origen: 'STBUPC',
+    ...extra,
+  };
+}
+
+async function sembrarRfc02() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+
+    // Operadores Tesla adicionales con autorizado_radio == true
+    await setDoc(
+      doc(f, 'usuarios/uBrigTeslaRadio'),
+      usuarioBase('uBrigTeslaRadio', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Tesla',
+        ayudantia_slot: 'Tesla',
+        autorizado_radio: true,
+        clave_radio: 'TESLA-101',
+      }),
+    );
+    await setDoc(
+      doc(f, 'usuarios/uBrigTeslaRadio2'),
+      usuarioBase('uBrigTeslaRadio2', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Tesla',
+        ayudantia_slot: 'Tesla',
+        autorizado_radio: true,
+        clave_radio: 'TESLA-102',
+      }),
+    );
+    await setDoc(
+      doc(f, 'usuarios/uBrigTeslaRadio3'),
+      usuarioBase('uBrigTeslaRadio3', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Tesla',
+        ayudantia_slot: 'Tesla',
+        autorizado_radio: true,
+        clave_radio: 'TESLA-103',
+      }),
+    );
+    await setDoc(
+      doc(f, 'usuarios/uJefeTeslaRadio'),
+      usuarioBase('uJefeTeslaRadio', {
+        rol_sistema: 'Encargado',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Tesla',
+        ayudantia_slot: 'Tesla',
+        autorizado_radio: true,
+        clave_radio: 'TESLA-01',
+      }),
+    );
+    await setDoc(
+      doc(f, 'usuarios/uBrigSocorrosRadio'),
+      usuarioBase('uBrigSocorrosRadio', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Socorros',
+        ayudantia_slot: 'Socorros',
+        autorizado_radio: true,
+        clave_radio: 'SOC-01',
+      }),
+    );
+
+    // Eventos CECOM base
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evGuardia'),
+      eventoCecomBase('evGuardia', {
+        turno_activo_id: 'turnoGuardia1',
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'),
+      turnoCecomBase('evGuardia', 'turnoGuardia1', {
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'),
+      eventoCecomBase('evGuardiaSinTurno', {
+        turno_activo_id: null,
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evOpAbierto'),
+      eventoCecomBase('evOpAbierto', {
+        tipo: 'Operativo',
+        titulo: 'CECOM Operativo Activo',
+        operativo_id: 'opActivo',
+        operativo_nombre: 'Operativo opActivo',
+        turno_activo_id: null,
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evOpYaFinalizado'),
+      eventoCecomBase('evOpYaFinalizado', {
+        tipo: 'Operativo',
+        titulo: 'CECOM Operativo ya finalizado en SABUPC',
+        operativo_id: 'opFinalizado',
+        operativo_nombre: 'Operativo opFinalizado',
+        turno_activo_id: 'turnoOpFin1',
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evOpYaFinalizado/turnos/turnoOpFin1'),
+      turnoCecomBase('evOpYaFinalizado', 'turnoOpFin1', {
+        abierto_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evCerrado'),
+      eventoCecomBase('evCerrado', {
+        estado: 'Cerrada',
+        respaldo_confirmado: true,
+        turno_activo_id: null,
+        abierto_en: ahora,
+        cerrado_por_uid: 'uJefeTesla',
+        cerrado_por_nombre: 'Jefe Tesla',
+        cerrado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    // Canales y registros v2
+    await setDoc(
+      doc(f, 'canales_radio/canalV2Guardia'),
+      canalRadioV2Base('canalV2Guardia', { creado_en: ahora, actualizado_en: ahora }),
+    );
+    await setDoc(
+      doc(f, 'canales_radio/canalV2Cerrado'),
+      canalRadioV2Base('canalV2Cerrado', {
+        evento_id: 'evCerrado',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'bitacora_radio_registros/regV2Guardia'),
+      registroRadioV2Base('regV2Guardia', { creado_en: ahora, actualizado_en: ahora }),
+    );
+    await setDoc(
+      doc(f, 'bitacora_radio_registros/regV2Cerrado'),
+      registroRadioV2Base('regV2Cerrado', {
+        canal_id: 'canalV2Cerrado',
+        evento_id: 'evCerrado',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    // Catálogo ReBaCE y versión
+    await setDoc(doc(f, 'catalogo_claves/clave_70'), {
+      id: 'clave_70',
+      tabla: 'codigos_1_100',
+      codigo: '70',
+      significado: 'Sin novedad',
+      categoria: 'General',
+      es_basico: true,
+      orden: 70,
+    });
+    await setDoc(doc(f, 'catalogos/subgrupos'), {
+      id: 'subgrupos',
+      nombre: 'Subgrupos',
+      items: ['Alfa 1'],
+      actualizado_en: ahora,
+      actualizado_por_uid: 'uAdminCap',
+    });
+
+    // Config app y proyección inicial
+    await setDoc(doc(f, 'tesla_config/app'), {
+      version_minima: '0.1.0',
+      mantenimiento: false,
+      mensaje_aviso: '',
+      actualizado_por_uid: 'uAdminCap',
+      actualizado_en: ahora,
+    });
+  });
+}
+
+// ── Eventos CECOM (8: T22–T29) ───────────────────────────────────────────────
+
+test('T22: uJefeTesla abre evento CECOM tipo Guardia y registra auditoría APERTURA_EVENTO_CECOM', async () => {
+  await sembrarRfc02();
+  const f = db('uJefeTesla');
+  const b = writeBatch(f);
+  b.set(doc(f, 'tesla_eventos_cecom/evNuevaGuardia'), eventoCecomBase('evNuevaGuardia'));
+  b.set(doc(f, 'auditoria_eventos/audEv1'), {
+    tipo: 'APERTURA_EVENTO_CECOM',
+    actor_uid: 'uJefeTesla',
+    actor_nombre: 'Jefe Tesla',
+    objetivo_uid: 'evNuevaGuardia',
+    objetivo_nombre: 'Guardia CECOM evNuevaGuardia',
+    detalle: 'Apertura de guardia',
+    creado_en: serverTimestamp(),
+  });
+  await assertSucceeds(b.commit());
+});
+
+test('T23: uAdminCap abre evento CECOM tipo Operativo vinculado a opActivo', async () => {
+  await sembrarRfc02();
+  await assertSucceeds(
+    setDoc(
+      doc(db('uAdminCap'), 'tesla_eventos_cecom/evNuevoOp'),
+      eventoCecomBase('evNuevoOp', {
+        tipo: 'Operativo',
+        titulo: 'CECOM Carrera',
+        operativo_id: 'opActivo',
+        operativo_nombre: 'Operativo opActivo',
+        abierto_por_uid: 'uAdminCap',
+        abierto_por_nombre: 'Admin Cap',
+      }),
+    ),
+  );
+});
+
+test('T24: uBrigTeslaRadio NO puede abrir un evento CECOM', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evBrigIntento'),
+      eventoCecomBase('evBrigIntento', {
+        abierto_por_uid: 'uBrigTeslaRadio',
+        abierto_por_nombre: 'Operador Tesla',
+      }),
+    ),
+  );
+});
+
+test('T25: uJefeTesla NO puede abrir evento Operativo sobre opFinalizado ni Guardia con operativo_id', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'tesla_eventos_cecom/evOpFinBad'),
+      eventoCecomBase('evOpFinBad', {
+        tipo: 'Operativo',
+        operativo_id: 'opFinalizado',
+        operativo_nombre: 'Operativo opFinalizado',
+      }),
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardiaBad'),
+      eventoCecomBase('evGuardiaBad', {
+        tipo: 'Guardia',
+        operativo_id: 'opActivo',
+      }),
+    ),
+  );
+});
+
+test('T26: uBrigSocorros y uJefeSocorros NO pueden leer ni listar tesla_eventos_cecom', async () => {
+  await sembrarRfc02();
+  await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_eventos_cecom/evGuardia')));
+  await assertFails(getDocs(collection(db('uJefeSocorros'), 'tesla_eventos_cecom')));
+});
+
+test('T27: uBrigTesla (activo, sin radio) puede leer y listar tesla_eventos_cecom filtrando por estado', async () => {
+  await sembrarRfc02();
+  const snapDoc = await assertSucceeds(getDoc(doc(db('uBrigTesla'), 'tesla_eventos_cecom/evGuardia')));
+  assert.equal(snapDoc.data().estado, 'Abierta');
+  const snapList = await assertSucceeds(
+    getDocs(
+      query(
+        collection(db('uBrigTesla'), 'tesla_eventos_cecom'),
+        where('estado', '==', 'Abierta'),
+        orderBy('abierto_en', 'desc'),
+      ),
+    ),
+  );
+  assert.ok(snapList.docs.length >= 1);
+});
+
+test('T28: uJefeTesla NO puede cerrar evento sin respaldo_confirmado=true ni sin cerrar el turno activo', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+      estado: 'Cerrada',
+      respaldo_confirmado: false,
+      turno_activo_id: null,
+      cerrado_por_uid: 'uJefeTesla',
+      cerrado_por_nombre: 'Jefe Tesla',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // Con turno activo abierto sin cerrarlo en el mismo batch
+  await assertFails(
+    updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia'), {
+      estado: 'Cerrada',
+      respaldo_confirmado: true,
+      turno_activo_id: null,
+      cerrado_por_uid: 'uJefeTesla',
+      cerrado_por_nombre: 'Jefe Tesla',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T29: uJefeTesla cierra irreversiblemente evento Operativo (aun con opFinalizado) + auditoría CIERRE_EVENTO_CECOM y evento Cerrada bloquea mutaciones', async () => {
+  await sembrarRfc02();
+  const fJefe = db('uJefeTesla');
+  const b = writeBatch(fJefe);
+  b.update(doc(fJefe, 'tesla_eventos_cecom/evOpYaFinalizado'), {
+    estado: 'Cerrada',
+    respaldo_confirmado: true,
+    turno_activo_id: null,
+    cerrado_por_uid: 'uJefeTesla',
+    cerrado_por_nombre: 'Jefe Tesla',
+    cerrado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  });
+  b.update(doc(fJefe, 'tesla_eventos_cecom/evOpYaFinalizado/turnos/turnoOpFin1'), {
+    estado: 'Cerrado',
+    entrega: entregaTurnoValida('uJefeTesla', 'Jefe Tesla'),
+    cerrado_por_uid: 'uJefeTesla',
+    cerrado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  });
+  b.set(doc(fJefe, 'auditoria_eventos/audCierre1'), {
+    tipo: 'CIERRE_EVENTO_CECOM',
+    actor_uid: 'uJefeTesla',
+    actor_nombre: 'Jefe Tesla',
+    objetivo_uid: 'evOpYaFinalizado',
+    objetivo_nombre: 'CECOM Operativo ya finalizado en SABUPC',
+    detalle: 'Cierre con respaldo confirmado',
+    creado_en: serverTimestamp(),
+  });
+  await assertSucceeds(b.commit());
+
+  // Un evento Cerrada bloquea mutación y borrado incluso para Admin
+  await assertFails(
+    updateDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evCerrado'), {
+      estado: 'Abierta',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evCerrado')));
+});
+
+// ── Turnos CECOM (8: T30–T37) ────────────────────────────────────────────────
+
+test('T30: uBrigTeslaRadio abre primer turno atómicamente con hasta 3 operadores válidos', async () => {
+  await sembrarRfc02();
+  const f = db('uBrigTeslaRadio');
+  const b = writeBatch(f);
+  b.set(
+    doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/turno1'),
+    turnoCecomBase('evGuardiaSinTurno', 'turno1', {
+      operadores_uids: ['uBrigTeslaRadio', 'uBrigTeslaRadio2', 'uAdminCap'],
+      operadores_claves: ['TESLA-101', 'TESLA-102', 'ADMIN'],
+      relevo_de: null,
+    }),
+  );
+  b.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+    turno_activo_id: 'turno1',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertSucceeds(b.commit());
+});
+
+test('T31: uBrigTesla (sin autorizado_radio) NO puede abrir un turno', async () => {
+  await sembrarRfc02();
+  const f = db('uBrigTesla');
+  const b = writeBatch(f);
+  b.set(
+    doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/turnoNoRadio'),
+    turnoCecomBase('evGuardiaSinTurno', 'turnoNoRadio', {
+      operadores_uids: ['uBrigTesla'],
+      operadores_claves: [''],
+      abierto_por_uid: 'uBrigTesla',
+    }),
+  );
+  b.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+    turno_activo_id: 'turnoNoRadio',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b.commit());
+});
+
+test('T32: Primer turno rechazado si autor falta en operadores_uids, si excede 3 operadores o si incluye operador inválido', async () => {
+  await sembrarRfc02();
+  const f = db('uBrigTeslaRadio');
+
+  // Autor no incluido en operadores_uids en primer turno
+  const b1 = writeBatch(f);
+  b1.set(
+    doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/tSinAutor'),
+    turnoCecomBase('evGuardiaSinTurno', 'tSinAutor', {
+      operadores_uids: ['uBrigTeslaRadio2'],
+      operadores_claves: ['TESLA-102'],
+    }),
+  );
+  b1.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+    turno_activo_id: 'tSinAutor',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b1.commit());
+
+  // Más de 3 operadores
+  const b2 = writeBatch(f);
+  b2.set(
+    doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/tCuatro'),
+    turnoCecomBase('evGuardiaSinTurno', 'tCuatro', {
+      operadores_uids: ['uBrigTeslaRadio', 'uBrigTeslaRadio2', 'uBrigTeslaRadio3', 'uJefeTeslaRadio'],
+      operadores_claves: ['T1', 'T2', 'T3', 'T4'],
+    }),
+  );
+  b2.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+    turno_activo_id: 'tCuatro',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b2.commit());
+
+  // Operador inválido (Socorros con radio no es Tesla ni Admin)
+  const b3 = writeBatch(f);
+  b3.set(
+    doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/tSocorros'),
+    turnoCecomBase('evGuardiaSinTurno', 'tSocorros', {
+      operadores_uids: ['uBrigTeslaRadio', 'uBrigSocorrosRadio'],
+      operadores_claves: ['TESLA-101', 'SOC-01'],
+    }),
+  );
+  b3.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+    turno_activo_id: 'tSocorros',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b3.commit());
+});
+
+test('T33: Apertura de turno rechazada si NO actualiza turno_activo_id del evento en el mismo batch', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/tSolo'),
+      turnoCecomBase('evGuardiaSinTurno', 'tSolo'),
+    ),
+  );
+});
+
+test('T34: uBrigTeslaRadio2 realiza relevo atómico cerrando turno anterior y abriendo nuevo turno', async () => {
+  await sembrarRfc02();
+  const f = db('uBrigTeslaRadio2');
+  const b = writeBatch(f);
+  b.update(doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+    estado: 'Cerrado',
+    entrega: entregaTurnoValida('uBrigTeslaRadio2', 'Operador 2'),
+    cerrado_por_uid: 'uBrigTeslaRadio2',
+    cerrado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  });
+  b.set(
+    doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia2'),
+    turnoCecomBase('evGuardia', 'turnoGuardia2', {
+      operadores_uids: ['uBrigTeslaRadio2'],
+      operadores_claves: ['TESLA-102'],
+      relevo_de: 'turnoGuardia1',
+      abierto_por_uid: 'uBrigTeslaRadio2',
+    }),
+  );
+  b.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+    turno_activo_id: 'turnoGuardia2',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertSucceeds(b.commit());
+});
+
+test('T35: Relevo rechazado si no cierra turno anterior o si relevo_de no coincide con turno_activo_id', async () => {
+  await sembrarRfc02();
+  const f = db('uBrigTeslaRadio2');
+
+  // No cierra turnoGuardia1
+  const b1 = writeBatch(f);
+  b1.set(
+    doc(f, 'tesla_eventos_cecom/evGuardia/turnos/tRelevoMal1'),
+    turnoCecomBase('evGuardia', 'tRelevoMal1', {
+      operadores_uids: ['uBrigTeslaRadio2'],
+      operadores_claves: ['TESLA-102'],
+      relevo_de: 'turnoGuardia1',
+      abierto_por_uid: 'uBrigTeslaRadio2',
+    }),
+  );
+  b1.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+    turno_activo_id: 'tRelevoMal1',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b1.commit());
+
+  // relevo_de incorrecto
+  const b2 = writeBatch(f);
+  b2.update(doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+    estado: 'Cerrado',
+    entrega: entregaTurnoValida('uBrigTeslaRadio2', 'Operador 2'),
+    cerrado_por_uid: 'uBrigTeslaRadio2',
+    cerrado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  });
+  b2.set(
+    doc(f, 'tesla_eventos_cecom/evGuardia/turnos/tRelevoMal2'),
+    turnoCecomBase('evGuardia', 'tRelevoMal2', {
+      operadores_uids: ['uBrigTeslaRadio2'],
+      operadores_claves: ['TESLA-102'],
+      relevo_de: 'otroTurnoInexistente',
+      abierto_por_uid: 'uBrigTeslaRadio2',
+    }),
+  );
+  b2.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+    turno_activo_id: 'tRelevoMal2',
+    actualizado_en: serverTimestamp(),
+  });
+  await assertFails(b2.commit());
+});
+
+test('T36: Cierre de turno aislado sin relevo ni cierre de evento es rechazado', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+      estado: 'Cerrado',
+      entrega: entregaTurnoValida('uBrigTeslaRadio', 'Operador 1'),
+      cerrado_por_uid: 'uBrigTeslaRadio',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T37: Borrar turnos está prohibido incluso para uAdminCap', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    deleteDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1')),
+  );
+});
+
+// ── Canales Radio v2 (4: T38–T41) ────────────────────────────────────────────
+
+test('T38: uJefeTesla (sin autorizado_radio) y uBrigTeslaRadio pueden crear y actualizar canales v2 en evento abierto', async () => {
+  await sembrarRfc02();
+  await assertSucceeds(
+    setDoc(
+      doc(db('uJefeTesla'), 'canales_radio/canalV2Jefe'),
+      canalRadioV2Base('canalV2Jefe', {
+        creado_por: 'Jefe Tesla',
+        creado_por_uid: 'uJefeTesla',
+      }),
+    ),
+  );
+  await assertSucceeds(
+    updateDoc(doc(db('uBrigTeslaRadio'), 'canales_radio/canalV2Jefe'), {
+      unidades_participantes: arrayUnion('TESLA-102'),
+      frecuencia_etiqueta: 'CH-2',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T39: uBrigTesla (sin radio) puede leer y listar canales v2 por evento_id, pero NO crear ni actualizar', async () => {
+  await sembrarRfc02();
+  const snap = await assertSucceeds(
+    getDocs(
+      query(collection(db('uBrigTesla'), 'canales_radio'), where('evento_id', '==', 'evGuardia')),
+    ),
+  );
+  assert.equal(snap.docs.length, 1);
+
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTesla'), 'canales_radio/canalV2BrigBad'),
+      canalRadioV2Base('canalV2BrigBad', { creado_por_uid: 'uBrigTesla' }),
+    ),
+  );
+  await assertFails(
+    updateDoc(doc(db('uBrigTesla'), 'canales_radio/canalV2Guardia'), {
+      frecuencia_etiqueta: 'CH-9',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T40: Canal v2 rechazado en evento Cerrada, con operativo_id incoherente o con operativo Finalizado', async () => {
+  await sembrarRfc02();
+  // Evento cerrado
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'canales_radio/canalEnCerrado'),
+      canalRadioV2Base('canalEnCerrado', {
+        evento_id: 'evCerrado',
+        creado_por_uid: 'uJefeTesla',
+      }),
+    ),
+  );
+  // Guardia con operativo_id no nulo
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'canales_radio/canalIncoherente'),
+      canalRadioV2Base('canalIncoherente', {
+        evento_id: 'evGuardia',
+        operativo_id: 'opActivo',
+        creado_por_uid: 'uJefeTesla',
+      }),
+    ),
+  );
+  // Operativo ya finalizado en SABUPC
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'canales_radio/canalOpFin'),
+      canalRadioV2Base('canalOpFin', {
+        evento_id: 'evOpYaFinalizado',
+        operativo_id: 'opFinalizado',
+        creado_por_uid: 'uJefeTesla',
+      }),
+    ),
+  );
+});
+
+test('T41: uBrigSocorros (sin radio) NO puede leer canales v2 y delete en canales_radio falla para Admin', async () => {
+  await sembrarRfc02();
+  await assertFails(getDoc(doc(db('uBrigSocorros'), 'canales_radio/canalV2Guardia')));
+  await assertFails(deleteDoc(doc(db('uAdminCap'), 'canales_radio/canalV2Guardia')));
+});
+
+// ── Bitácora Radio v2 (10: T42–T51) ──────────────────────────────────────────
+
+test('T42: uBrigTeslaRadio crea registro bitácora v2 en Guardia (operativo_id: null, version_esquema: 2)', async () => {
+  await sembrarRfc02();
+  await assertSucceeds(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regV2Nuevo'),
+      registroRadioV2Base('regV2Nuevo'),
+    ),
+  );
+});
+
+test('T43: uJefeTesla SIN autorizado_radio NO puede crear registro en bitácora v2, pero sí puede leerlo', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uJefeTesla'), 'bitacora_radio_registros/regV2JefeSinRadio'),
+      registroRadioV2Base('regV2JefeSinRadio', {
+        registrado_por: 'Jefe Tesla',
+        registrado_por_uid: 'uJefeTesla',
+      }),
+    ),
+  );
+  const snap = await assertSucceeds(
+    getDoc(doc(db('uJefeTesla'), 'bitacora_radio_registros/regV2Guardia')),
+  );
+  assert.equal(snap.data().version_esquema, 2);
+});
+
+test('T44: uBrigTesla (sin radio) puede leer y listar registros v2 filtrando por evento_id', async () => {
+  await sembrarRfc02();
+  const snap = await assertSucceeds(
+    getDocs(
+      query(
+        collection(db('uBrigTesla'), 'bitacora_radio_registros'),
+        where('evento_id', '==', 'evGuardia'),
+        orderBy('creado_en', 'desc'),
+      ),
+    ),
+  );
+  assert.equal(snap.docs.length, 1);
+});
+
+test('T45: create bitácora v2 rechazado si triage_pendiente=true con requiere_seguimiento=false o con campos de edición/atención prellenados', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regTriageBad'),
+      registroRadioV2Base('regTriageBad', {
+        triage_pendiente: true,
+        requiere_seguimiento: false,
+      }),
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regEditBad'),
+      registroRadioV2Base('regEditBad', {
+        fue_editado: true,
+        actividad_original_respaldo: 'previo',
+      }),
+    ),
+  );
+});
+
+test('T46: create bitácora v2 rechazado en evento Cerrada o con operativo_id incoherente', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regEnCerrado'),
+      registroRadioV2Base('regEnCerrado', {
+        canal_id: 'canalV2Cerrado',
+        evento_id: 'evCerrado',
+      }),
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regOpBad'),
+      registroRadioV2Base('regOpBad', {
+        evento_id: 'evOpAbierto',
+        operativo_id: null,
+      }),
+    ),
+  );
+});
+
+test('T47: Edición auditada v2 permitida para autor, uJefeTesla y uAdminCap con motivo_edicion válido', async () => {
+  await sembrarRfc02();
+  // 1ra edición por el autor
+  await assertSucceeds(
+    updateDoc(doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regV2Guardia'), {
+      actividades: '70 51R en acceso norte',
+      claves_detectadas: ['70', '51R'],
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Operador Tesla',
+      editado_por_uid: 'uBrigTeslaRadio',
+      motivo_edicion: 'Precisión de ubicación reportada',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // 2da edición por uJefeTesla preservando actividad_original_respaldo inmutable
+  await assertSucceeds(
+    updateDoc(doc(db('uJefeTesla'), 'bitacora_radio_registros/regV2Guardia'), {
+      actividades: '70 51R en acceso norte puerta 2',
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Jefe Tesla',
+      editado_por_uid: 'uJefeTesla',
+      motivo_edicion: 'Corrección de referencia de puerta',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T48: Edición auditada v2 rechazada para otro operador no autor, con motivo corto o alterando hora_original / respaldo original', async () => {
+  await sembrarRfc02();
+  // Otro operador (no autor, no Jefe, no Admin)
+  await assertFails(
+    updateDoc(doc(db('uBrigTeslaRadio2'), 'bitacora_radio_registros/regV2Guardia'), {
+      actividades: 'Editado por tercero',
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Operador 2',
+      editado_por_uid: 'uBrigTeslaRadio2',
+      motivo_edicion: 'Intento de tercero',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // Motivo menor a 3 caracteres
+  await assertFails(
+    updateDoc(doc(db('uBrigTeslaRadio'), 'bitacora_radio_registros/regV2Guardia'), {
+      actividades: 'Texto editado',
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Operador Tesla',
+      editado_por_uid: 'uBrigTeslaRadio',
+      motivo_edicion: 'ok',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // Alterar hora_original
+  await assertFails(
+    updateDoc(doc(db('uAdminCap'), 'bitacora_radio_registros/regV2Guardia'), {
+      hora_original: '15:00:00',
+      actividades: 'Texto editado',
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Admin Cap',
+      editado_por_uid: 'uAdminCap',
+      motivo_edicion: 'Intento de cambiar hora',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T49: Seguimiento v2 permite a puedeRadioTesla marcar seguimiento/triage y luego marcar atendido', async () => {
+  await sembrarRfc02();
+  await assertSucceeds(
+    updateDoc(doc(db('uBrigTeslaRadio2'), 'bitacora_radio_registros/regV2Guardia'), {
+      requiere_seguimiento: true,
+      triage_pendiente: true,
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(doc(db('uBrigTeslaRadio2'), 'bitacora_radio_registros/regV2Guardia'), {
+      requiere_seguimiento: false,
+      triage_pendiente: false,
+      atendido_en: serverTimestamp(),
+      atendido_por: 'Operador 2',
+      atendido_por_uid: 'uBrigTeslaRadio2',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T50: update bitácora v2 (edición o seguimiento) rechazado en evento Cerrada incluso para uAdminCap', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    updateDoc(doc(db('uAdminCap'), 'bitacora_radio_registros/regV2Cerrado'), {
+      actividades: 'Edición tras cierre',
+      fue_editado: true,
+      actividad_original_respaldo: '70 51R en base',
+      editado_en: serverTimestamp(),
+      editado_por: 'Admin Cap',
+      editado_por_uid: 'uAdminCap',
+      motivo_edicion: 'Corrección tardía',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(doc(db('uAdminCap'), 'bitacora_radio_registros/regV2Cerrado'), {
+      requiere_seguimiento: true,
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T51: delete en bitacora_radio_registros está denegado incluso para uAdminCap', async () => {
+  await sembrarRfc02();
+  await assertFails(deleteDoc(doc(db('uAdminCap'), 'bitacora_radio_registros/regV2Guardia')));
+});
+
+// ── Catálogo ReBaCE y versión (4: T52–T55) ───────────────────────────────────
+
+test('T52: uBrigTesla (sin radio) puede leer y listar catalogo_claves', async () => {
+  await sembrarRfc02();
+  const snapDoc = await assertSucceeds(getDoc(doc(db('uBrigTesla'), 'catalogo_claves/clave_70')));
+  assert.equal(snapDoc.data().codigo, '70');
+  const snapList = await assertSucceeds(getDocs(collection(db('uBrigTesla'), 'catalogo_claves')));
+  assert.equal(snapList.docs.length, 1);
+});
+
+test('T53: uJefeTesla puede crear, actualizar y eliminar en catalogo_claves y registrar EDICION_CATALOGO_CLAVES', async () => {
+  await sembrarRfc02();
+  const f = db('uJefeTesla');
+  await assertSucceeds(
+    setDoc(doc(f, 'catalogo_claves/clave_71'), {
+      id: 'clave_71',
+      tabla: 'codigos_1_100',
+      codigo: '71',
+      significado: 'Mensaje recibido',
+      categoria: 'General',
+      es_basico: true,
+      orden: 71,
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(doc(f, 'catalogo_claves/clave_71'), {
+      significado: 'Mensaje recibido y confirmado',
+    }),
+  );
+  await assertSucceeds(
+    setDoc(doc(f, 'auditoria_eventos/audClave1'), {
+      tipo: 'EDICION_CATALOGO_CLAVES',
+      actor_uid: 'uJefeTesla',
+      actor_nombre: 'Jefe Tesla',
+      objetivo_uid: 'clave_71',
+      objetivo_nombre: 'Clave 71',
+      detalle: 'Alta y edición de clave',
+      creado_en: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(deleteDoc(doc(f, 'catalogo_claves/clave_71')));
+});
+
+test('T54: uJefeTesla puede escribir catalogos/claves_version pero NO otros catálogos ni borrarlo', async () => {
+  await sembrarRfc02();
+  const f = db('uJefeTesla');
+  await assertSucceeds(
+    setDoc(doc(f, 'catalogos/claves_version'), {
+      id: 'claves_version',
+      nombre: 'Versión ReBaCE',
+      items: ['2026-12-07'],
+      actualizado_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+    }),
+  );
+  await assertFails(
+    setDoc(doc(f, 'catalogos/subgrupos'), {
+      id: 'subgrupos',
+      nombre: 'Subgrupos alterados',
+      items: ['Alfa 1', 'Hack'],
+      actualizado_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+    }),
+  );
+  await assertFails(deleteDoc(doc(f, 'catalogos/claves_version')));
+});
+
+test('T55: uBrigTesla y uJefeSocorros NO pueden escribir en catalogo_claves ni en catalogos/claves_version', async () => {
+  await sembrarRfc02();
+  await assertFails(
+    setDoc(doc(db('uBrigTesla'), 'catalogo_claves/clave_99'), {
+      id: 'clave_99',
+      tabla: 'codigos_1_100',
+      codigo: '99',
+      significado: 'Prueba',
+      categoria: 'General',
+      es_basico: false,
+      orden: 99,
+    }),
+  );
+  await assertFails(
+    setDoc(doc(db('uJefeSocorros'), 'catalogos/claves_version'), {
+      id: 'claves_version',
+      nombre: 'Intento Socorros',
+      items: ['1'],
+      actualizado_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeSocorros',
+    }),
+  );
+});
+
+// ── Proyección tesla_operadores_radio y tesla_config (4: T56–T59) ────────────
+
+test('T56: uJefeTesla proyecta operador Tesla válido en tesla_operadores_radio + auditoría SYNC_OPERADORES_RADIO y uBrigTesla lo consulta', async () => {
+  await sembrarRfc02();
+  const f = db('uJefeTesla');
+  const b = writeBatch(f);
+  b.set(doc(f, 'tesla_operadores_radio/uBrigTeslaRadio'), {
+    uid: 'uBrigTeslaRadio',
+    nombre_completo: 'Integrante Prueba',
+    clave_radio: 'TESLA-101',
+    activo: true,
+    actualizado_por_uid: 'uJefeTesla',
+    actualizado_en: serverTimestamp(),
+  });
+  b.set(doc(f, 'auditoria_eventos/audSync1'), {
+    tipo: 'SYNC_OPERADORES_RADIO',
+    actor_uid: 'uJefeTesla',
+    actor_nombre: 'Jefe Tesla',
+    objetivo_uid: 'uBrigTeslaRadio',
+    objetivo_nombre: 'Integrante Prueba',
+    detalle: 'Sincronización de operador activo',
+    creado_en: serverTimestamp(),
+  });
+  await assertSucceeds(b.commit());
+
+  const snap = await assertSucceeds(getDocs(collection(db('uBrigTesla'), 'tesla_operadores_radio')));
+  assert.equal(snap.docs.length, 1);
+});
+
+test('T57: uJefeTesla rechazado al proyectar activo=true sin radio, fuera de Tesla o al intentar delete', async () => {
+  await sembrarRfc02();
+  const f = db('uJefeTesla');
+  // activo=true para usuario Tesla sin autorizado_radio
+  await assertFails(
+    setDoc(doc(f, 'tesla_operadores_radio/uBrigTesla'), {
+      uid: 'uBrigTesla',
+      nombre_completo: 'Integrante Prueba',
+      clave_radio: '',
+      activo: true,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // Usuario fuera de Tesla (Socorros)
+  await assertFails(
+    setDoc(doc(f, 'tesla_operadores_radio/uBrigSocorros'), {
+      uid: 'uBrigSocorros',
+      nombre_completo: 'Integrante Socorros',
+      clave_radio: '',
+      activo: false,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  // Crear inactivo válido para Tesla sí pasa, pero delete falla para Jefe
+  await assertSucceeds(
+    setDoc(doc(f, 'tesla_operadores_radio/uBrigTesla'), {
+      uid: 'uBrigTesla',
+      nombre_completo: 'Integrante Prueba',
+      clave_radio: '',
+      activo: false,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  await assertFails(deleteDoc(doc(f, 'tesla_operadores_radio/uBrigTesla')));
+});
+
+test('T58: uAdminCap puede proyectar y borrar en tesla_operadores_radio y escribir en tesla_config/app', async () => {
+  await sembrarRfc02();
+  const f = db('uAdminCap');
+  await assertSucceeds(
+    setDoc(doc(f, 'tesla_operadores_radio/uAdminCap'), {
+      uid: 'uAdminCap',
+      nombre_completo: 'Admin Cap',
+      clave_radio: 'ADMIN-01',
+      activo: true,
+      actualizado_por_uid: 'uAdminCap',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(deleteDoc(doc(f, 'tesla_operadores_radio/uAdminCap')));
+  await assertSucceeds(
+    setDoc(doc(f, 'tesla_config/app'), {
+      version_minima: '0.2.0',
+      mantenimiento: false,
+      mensaje_aviso: 'Actualización disponible',
+      actualizado_por_uid: 'uAdminCap',
+      actualizado_en: serverTimestamp(),
+    }),
+  );
+});
+
+test('T59: uBrigTesla puede leer tesla_config/app pero list falla y uBrigSocorros NO puede leerlo', async () => {
+  await sembrarRfc02();
+  const snap = await assertSucceeds(getDoc(doc(db('uBrigTesla'), 'tesla_config/app')));
+  assert.equal(snap.data().version_minima, '0.1.0');
+  await assertFails(getDocs(collection(db('uBrigTesla'), 'tesla_config')));
+  await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_config/app')));
+  await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_config/app')));
 });

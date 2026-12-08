@@ -115,6 +115,31 @@
         { "fieldPath": "canal_id", "order": "ASCENDING" },
         { "fieldPath": "creado_en", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "bitacora_radio_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "evento_id", "order": "ASCENDING" },
+        { "fieldPath": "creado_en", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bitacora_radio_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "evento_id", "order": "ASCENDING" },
+        { "fieldPath": "requiere_seguimiento", "order": "ASCENDING" },
+        { "fieldPath": "creado_en", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tesla_eventos_cecom",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "estado", "order": "ASCENDING" },
+        { "fieldPath": "abierto_en", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
