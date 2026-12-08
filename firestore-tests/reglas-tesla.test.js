@@ -1,6 +1,6 @@
 // Pruebas de reglas de Firestore para RFC-01: acceso base de S.T.B.U.P.C. (solo lectura).
 // Ejecutar junto con reglas.test.js en el emulador local de Cloud Firestore.
-import { test, before, after, beforeEach } from 'node:test';
+import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -1513,4 +1513,483 @@ test('T59: uBrigTesla puede leer tesla_config/app pero list falla y uBrigSocorro
   await assertFails(getDocs(collection(db('uBrigTesla'), 'tesla_config')));
   await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_config/app')));
   await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_config/app')));
+});
+
+// -----------------------------------------------------------------------------
+// Suite RFC-04: Tablero de Despliegue, Hitos Operativos y Plantillas (28 casos)
+// -----------------------------------------------------------------------------
+
+function unidadDespliegueBase(eventoId, unidadId, extra = {}) {
+  return {
+    id: unidadId,
+    evento_id: eventoId,
+    indicativo: 'UCOL-01',
+    tipo: 'Equipo',
+    estado_unidad: 'En base',
+    estado_radio: 'OK',
+    ubicacion_19_texto: '',
+    ubicacion_19_hora_local: null,
+    ubicacion_19_en: null,
+    ubicacion_19_por: null,
+    ubicacion_19_por_uid: null,
+    encargado_nombre: 'Juan Pérez',
+    radiocomunicadores: ['TESLA-101'],
+    cantidad_personal: 4,
+    maquinaria_unidad_id: null,
+    notas: '',
+    orden: 1,
+    extras: {},
+    creado_por_uid: 'uBrigTeslaRadio',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uBrigTeslaRadio',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function hitoOperativoBase(eventoId, hitoId, extra = {}) {
+  return {
+    id: hitoId,
+    evento_id: eventoId,
+    descripcion: 'Instalación de Puesto de Mando',
+    hora_programada: '08:00',
+    hora_real: null,
+    hora_real_registrada_en: null,
+    estado: 'Pendiente',
+    unidad_responsable: '58A',
+    notas: '',
+    orden: 1,
+    extras: {},
+    creado_por: 'Operador Tesla',
+    creado_por_uid: 'uBrigTeslaRadio',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uBrigTeslaRadio',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function plantillaUnidadesBase(plantillaId, extra = {}) {
+  return {
+    id: plantillaId,
+    nombre: 'Carrera Universitaria Base',
+    descripcion: 'Despliegue estándar de ruta y puesto de mando',
+    unidades_base: [
+      { indicativo: '58A', tipo: 'Mando', orden: 1 },
+      { indicativo: 'UCOL-01', tipo: 'Equipo', orden: 2 },
+    ],
+    hitos_base: [{ descripcion: 'Apertura de red', hora_programada: '07:00', orden: 1 }],
+    extras: {},
+    creado_por_uid: 'uJefeTesla',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uJefeTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+async function sembrarRfc04() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evGuardia/unidades/uBase1'),
+      unidadDespliegueBase('evGuardia', 'uBase1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evCerrado/unidades/uCerrada1'),
+      unidadDespliegueBase('evCerrado', 'uCerrada1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evOpYaFinalizado/unidades/uOpFin1'),
+      unidadDespliegueBase('evOpYaFinalizado', 'uOpFin1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evGuardia/hitos/hBase1'),
+      hitoOperativoBase('evGuardia', 'hBase1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evCerrado/hitos/hCerrado1'),
+      hitoOperativoBase('evCerrado', 'hCerrado1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_eventos_cecom/evOpYaFinalizado/hitos/hOpFin1'),
+      hitoOperativoBase('evOpYaFinalizado', 'hOpFin1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_plantillas_unidades/tplBase1'),
+      plantillaUnidadesBase('tplBase1', {
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+  });
+}
+
+describe('RFC-04: Despliegue, Hitos y Plantillas', () => {
+  beforeEach(async () => {
+    await sembrarRfc02();
+    await sembrarRfc04();
+  });
+
+  // ── Unidades (12) ──────────────────────────────────────────────────────────
+
+  test('R04-01: Operador autorizado crea unidad en Guardia', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uNueva1'),
+        unidadDespliegueBase('evGuardia', 'uNueva1'),
+      ),
+    );
+  });
+
+  test('R04-02: Jefe sin autorizado_radio crea unidad en Operativo activo', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_eventos_cecom/evOpAbierto/unidades/uOp1'),
+        unidadDespliegueBase('evOpAbierto', 'uOp1', {
+          indicativo: '58A',
+          tipo: 'Mando',
+          creado_por_uid: 'uJefeTesla',
+          actualizado_por_uid: 'uJefeTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R04-03: Brigadista sin radio lee unidades pero falla al crear', async () => {
+    const snap = await assertSucceeds(
+      getDocs(collection(db('uBrigTesla'), 'tesla_eventos_cecom/evGuardia/unidades')),
+    );
+    assert.equal(snap.docs.length, 1);
+
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_eventos_cecom/evGuardia/unidades/uBrigFail'),
+        unidadDespliegueBase('evGuardia', 'uBrigFail', {
+          creado_por_uid: 'uBrigTesla',
+          actualizado_por_uid: 'uBrigTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R04-04: Usuario de Socorros falla al leer unidades', async () => {
+    await assertFails(
+      getDoc(doc(db('uBrigSocorros'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1')),
+    );
+    await assertFails(
+      getDocs(collection(db('uJefeSocorros'), 'tesla_eventos_cecom/evGuardia/unidades')),
+    );
+  });
+
+  test('R04-05: Actualización quirúrgica de 19 con request.time', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1'), {
+        ubicacion_19_texto: 'Explanada Rectoría',
+        ubicacion_19_hora_local: '09:30',
+        ubicacion_19_en: serverTimestamp(),
+        ubicacion_19_por: 'Operador Tesla',
+        ubicacion_19_por_uid: 'uBrigTeslaRadio',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-06: Actualizar 19 falsificando ubicacion_19_por_uid ajeno falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1'), {
+        ubicacion_19_texto: 'Puerta Norte',
+        ubicacion_19_hora_local: '09:35',
+        ubicacion_19_en: serverTimestamp(),
+        ubicacion_19_por: 'Jefe Tesla',
+        ubicacion_19_por_uid: 'uJefeTesla',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-07: Cambio de estado_radio sin tocar 19', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1'), {
+        estado_radio: 'Intermitente',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-08: Intentar mutar creado_por_uid o creado_en falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1'), {
+        creado_por_uid: 'uJefeTesla',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1'), {
+        creado_en: serverTimestamp(),
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-09: Crear unidad con cantidad_personal: -1 o extras > 20 llaves falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uNeg'),
+        unidadDespliegueBase('evGuardia', 'uNeg', { cantidad_personal: -1 }),
+      ),
+    );
+    const extras21 = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, i]));
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/unidades/uExtras'),
+        unidadDespliegueBase('evGuardia', 'uExtras', { extras: extras21 }),
+      ),
+    );
+  });
+
+  test('R04-10: Admin intenta crear/actualizar unidad en evento Cerrada falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uAdminCap'), 'tesla_eventos_cecom/evCerrado/unidades/uAdminCerrada'),
+        unidadDespliegueBase('evCerrado', 'uAdminCerrada', {
+          creado_por_uid: 'uAdminCap',
+          actualizado_por_uid: 'uAdminCap',
+        }),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evCerrado/unidades/uCerrada1'), {
+        estado_radio: 'Sin contacto',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-11: Operador intenta actualizar unidad cuando el operativo vinculado pasó a Finalizado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evOpYaFinalizado/unidades/uOpFin1'), {
+        estado_unidad: 'Retirada',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-12: Jefe intenta delete unidad falla', async () => {
+    await assertFails(
+      deleteDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia/unidades/uBase1')),
+    );
+  });
+
+  // ── Hitos (10) ─────────────────────────────────────────────────────────────
+
+  test('R04-13: Operador autorizado crea hito Pendiente', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/hitos/hNuevo1'),
+        hitoOperativoBase('evGuardia', 'hNuevo1'),
+      ),
+    );
+  });
+
+  test('R04-14: Jefe crea hito', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_eventos_cecom/evOpAbierto/hitos/hJefe1'),
+        hitoOperativoBase('evOpAbierto', 'hJefe1', {
+          creado_por: 'Jefe Tesla',
+          creado_por_uid: 'uJefeTesla',
+          actualizado_por_uid: 'uJefeTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R04-15: Brigadista sin radio lee hitos pero falla al crear', async () => {
+    const snap = await assertSucceeds(
+      getDocs(collection(db('uBrigTesla'), 'tesla_eventos_cecom/evGuardia/hitos')),
+    );
+    assert.equal(snap.docs.length, 1);
+
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_eventos_cecom/evGuardia/hitos/hBrigFail'),
+        hitoOperativoBase('evGuardia', 'hBrigFail', {
+          creado_por: 'Brigadista',
+          creado_por_uid: 'uBrigTesla',
+          actualizado_por_uid: 'uBrigTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R04-16: Marcar hito Cumplido con hora_real y hora_real_registrada_en == request.time', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/hitos/hBase1'), {
+        estado: 'Cumplido',
+        hora_real: '08:05',
+        hora_real_registrada_en: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-17: Marcar hito Cumplido con hora_real: null falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/hitos/hBase1'), {
+        estado: 'Cumplido',
+        hora_real: null,
+        hora_real_registrada_en: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-18: hora_programada mal formada ("8:00" o "29:00") falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/hitos/hHora1'),
+        hitoOperativoBase('evGuardia', 'hHora1', { hora_programada: '8:00' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evGuardia/hitos/hHora2'),
+        hitoOperativoBase('evGuardia', 'hHora2', { hora_programada: '29:00' }),
+      ),
+    );
+  });
+
+  test('R04-19: Mutar creado_por o evento_id en hito falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia/hitos/hBase1'), {
+        creado_por: 'Alterado',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_eventos_cecom/evGuardia/hitos/hBase1'), {
+        evento_id: 'evOpAbierto',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-20: Actualizar hito en evento Cerrada (incluso Admin) falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evCerrado/hitos/hCerrado1'), {
+        estado: 'Cancelado',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-21: Actualizar hito con operativo Finalizado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_eventos_cecom/evOpYaFinalizado/hitos/hOpFin1'), {
+        estado: 'En curso',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-22: delete hito falla', async () => {
+    await assertFails(
+      deleteDoc(doc(db('uAdminCap'), 'tesla_eventos_cecom/evGuardia/hitos/hBase1')),
+    );
+  });
+
+  // ── Plantillas (6) ─────────────────────────────────────────────────────────
+
+  test('R04-23: Brigadista Tesla lee plantillas', async () => {
+    const snap = await assertSucceeds(
+      getDocs(collection(db('uBrigTesla'), 'tesla_plantillas_unidades')),
+    );
+    assert.equal(snap.docs.length, 1);
+  });
+
+  test('R04-24: Brigadista con autorizado_radio intenta crear plantilla falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTeslaRadio'), 'tesla_plantillas_unidades/tplBrigFail'),
+        plantillaUnidadesBase('tplBrigFail', {
+          creado_por_uid: 'uBrigTeslaRadio',
+          actualizado_por_uid: 'uBrigTeslaRadio',
+        }),
+      ),
+    );
+  });
+
+  test('R04-25: Jefe Tesla crea plantilla válida', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplNueva1'),
+        plantillaUnidadesBase('tplNueva1'),
+      ),
+    );
+  });
+
+  test('R04-26: Jefe Tesla edita plantilla preservando creado_por_uid', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplBase1'), {
+        nombre: 'Carrera Universitaria v2',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplBase1'), {
+        creado_por_uid: 'uAdminCap',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R04-27: Jefe intenta crear plantilla con unidades_base: [] falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplVacia'),
+        plantillaUnidadesBase('tplVacia', { unidades_base: [] }),
+      ),
+    );
+  });
+
+  test('R04-28: Jefe Tesla elimina plantilla y usuario de otra ayudantía falla al leer', async () => {
+    await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_plantillas_unidades/tplBase1')));
+    await assertFails(getDocs(collection(db('uJefeSocorros'), 'tesla_plantillas_unidades')));
+    await assertSucceeds(deleteDoc(doc(db('uJefeTesla'), 'tesla_plantillas_unidades/tplBase1')));
+  });
 });
