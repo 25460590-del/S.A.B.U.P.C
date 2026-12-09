@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  ExternalLink,
   Flashlight,
   FlashlightOff,
   QrCode,
@@ -11,6 +12,7 @@ import {
   SwitchCamera,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
+import { detectarQrStbupc, type ResultadoQrStbupc } from '../lib/qrStbupc'
 import { parsearQrEscaneado } from '../services/asistenciasService'
 
 export interface TarjetaRafagaQr {
@@ -83,6 +85,18 @@ export function QrScannerModal({
   const [soportaLinterna, setSoportaLinterna] = useState(false)
   const [camaraLista, setCamaraLista] = useState(false)
   const [errorCamara, setErrorCamara] = useState<string | null>(null)
+  const [qrStbupcDetectado, setQrStbupcDetectado] = useState<ResultadoQrStbupc | null>(null)
+  const qrStbupcRef = useRef<ResultadoQrStbupc | null>(null)
+
+  useEffect(() => {
+    qrStbupcRef.current = qrStbupcDetectado
+  }, [qrStbupcDetectado])
+
+  function reanudarTrasQrStbupc() {
+    qrStbupcRef.current = null
+    detectadoRef.current = false
+    setQrStbupcDetectado(null)
+  }
 
   useEffect(() => {
     let cancelado = false
@@ -101,7 +115,15 @@ export function QrScannerModal({
           { facingMode: camaraFrontal ? 'user' : 'environment' },
           { fps: 10, qrbox: { width: 230, height: 230 } },
           (texto) => {
-            if (procesandoRef.current) return
+            if (procesandoRef.current || qrStbupcRef.current) return
+
+            const qrStbupc = detectarQrStbupc(texto)
+            if (qrStbupc) {
+              detectadoRef.current = true
+              qrStbupcRef.current = qrStbupc
+              setQrStbupcDetectado(qrStbupc)
+              return
+            }
 
             if (modoContinuoRef.current) {
               const parsed = parsearQrEscaneado(texto)
@@ -290,6 +312,43 @@ export function QrScannerModal({
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 p-4 text-center">
                 <QrCode size={36} strokeWidth={2} className="animate-pulse text-naranja" />
                 <p className="text-sm font-bold">Validando código QR...</p>
+              </div>
+            )}
+            {qrStbupcDetectado && (
+              <div
+                role="alertdialog"
+                aria-labelledby="qr-stbupc-titulo"
+                className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-tarjeta/95 p-4 text-center text-tinta backdrop-blur-xs dark:bg-noche-tarjeta/95 dark:text-noche-tinta"
+              >
+                <div className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-salvia text-udec dark:bg-udec/30 dark:text-activo-claro">
+                  <QrCode size={22} strokeWidth={2} />
+                </div>
+                <div className="space-y-1">
+                  <p id="qr-stbupc-titulo" className="text-sm font-bold">
+                    Etiqueta de Inventario TESLA detectada
+                  </p>
+                  <p className="text-xs font-medium text-tinta-suave dark:text-noche-tinta-suave">
+                    {qrStbupcDetectado.etiquetaModo}
+                  </p>
+                </div>
+                <div className="flex w-full flex-col gap-2 pt-1">
+                  <a
+                    href={qrStbupcDetectado.urlDestino}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn min-h-11 w-full bg-udec text-sm font-bold text-white hover:bg-udec-oscuro"
+                  >
+                    <ExternalLink size={16} strokeWidth={2} />
+                    <span>Abrir en S.T.B.U.P.C.</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={reanudarTrasQrStbupc}
+                    className="btn min-h-11 w-full border border-borde bg-superficie-suave text-xs font-bold text-tinta hover:bg-salvia dark:border-noche-borde dark:bg-noche-campo dark:text-noche-tinta"
+                  >
+                    Seguir escaneando
+                  </button>
+                </div>
               </div>
             )}
           </div>
