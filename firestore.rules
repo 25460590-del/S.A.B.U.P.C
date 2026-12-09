@@ -562,7 +562,7 @@ service cloud.firestore {
     // Helpers RFC-06 para S.T.B.U.P.C (Inventario TESLA, Préstamos, Fallas y Media N0)
     // -------------------------------------------------------------
 
-    // Resumen embebido de préstamo vigente en tesla_activos/{activoId}.
+    // Resumen embebido de préstamo vigente en tesla_activos/{activoId} (inline para presupuesto CEL).
     function esPrestamoVigenteResumenValido(p) {
       let campos = ['prestamo_id', 'libro', 'responsable_tipo', 'responsable_uid',
                     'responsable_nombre', 'operativo_id', 'fecha_salida_local'];
@@ -570,24 +570,33 @@ service cloud.firestore {
           || (p is map
               && p.size() == 7
               && p.keys().hasAll(campos)
-              && cadena(p.prestamo_id, 1, 128)
+              && p.prestamo_id is string
+              && p.prestamo_id.size() >= 1
+              && p.prestamo_id.size() <= 128
               && p.libro in ['TESLA', 'OPERATIVO_CANDADO']
               && p.responsable_tipo in ['BUPC', 'Externo']
-              && cadenaONull(p.responsable_uid, 1, 128)
-              && cadena(p.responsable_nombre, 1, 160)
-              && cadenaONull(p.operativo_id, 1, 128)
-              && cadena(p.fecha_salida_local, 10, 20));
+              && (p.responsable_uid == null
+                  || (p.responsable_uid is string
+                      && p.responsable_uid.size() >= 1
+                      && p.responsable_uid.size() <= 128))
+              && p.responsable_nombre is string
+              && p.responsable_nombre.size() >= 1
+              && p.responsable_nombre.size() <= 160
+              && (p.operativo_id == null
+                  || (p.operativo_id is string
+                      && p.operativo_id.size() >= 1
+                      && p.operativo_id.size() <= 128))
+              && p.fecha_salida_local is string
+              && p.fecha_salida_local.size() >= 10
+              && p.fecha_salida_local.size() <= 20);
     }
 
-    // Coherencia entre estado del activo y existencia de prestamo_vigente.
+    // Coherencia entre estado del activo y existencia de prestamo_vigente (RFC-06C).
     function coherenciaEstadoPrestamo(d) {
-      return (d.estado == 'Prestado' && d.prestamo_vigente != null)
-          || (d.estado != 'Prestado' && d.prestamo_vigente == null);
-    }
-
-    // Valida referencia opcional al contenedor padre (sin auto-referencia).
-    function esContenedorPadreValido(valor, activoId) {
-      return valor == null || (cadena(valor, 1, 80) && valor != activoId);
+      return d.tipo_control in ['caja', 'equipo']
+          ? ((d.estado == 'Prestado' && d.prestamo_vigente != null)
+             || (d.estado != 'Prestado' && d.prestamo_vigente == null))
+          : d.prestamo_vigente == null;
     }
 
     // Valida un ítem individual del checklist de salida de préstamo TESLA.
@@ -646,7 +655,7 @@ service cloud.firestore {
           && getAfter(pPath).data.cierre_sin_checklist == false;
     }
 
-    // Sub-regla de actualización administrativa (Jefe Tesla / Admin) sobre tesla_activos.
+    // Sub-regla de actualización administrativa (Jefe Tesla / Admin) sobre tesla_activos (RFC-06C).
     function puedeActualizarActivoAdmin(d) {
       return d.qr_version >= resource.data.qr_version
           && !(resource.data.estado != 'Prestado'
@@ -654,24 +663,31 @@ service cloud.firestore {
                && d.falla_abierta_id != null)
           && (d.estado != 'Disponible' || d.falla_abierta_id == null)
           && (d.estado != 'Prestado'
-              || (d.prestamo_vigente != null
-                  && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id)));
+              || (d.tipo_control in ['caja', 'equipo']
+                  && d.prestamo_vigente != null
+                  && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id))
+              || (d.tipo_control == 'lote'
+                  && d.cantidad_disponible == 0
+                  && d.prestamo_vigente == null));
     }
 
-    // Transición atómica de salida operativa (Disponible -> Prestado) por Tesla Activo.
+    // Transición atómica de salida operativa (Disponible -> Prestado) para caja/equipo por Tesla Activo.
     function esSalidaActivoValida(d, activoId, changed) {
-      return resource.data.estado == 'Disponible'
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Disponible'
           && resource.data.falla_abierta_id == null
           && d.estado == 'Prestado'
           && d.prestamo_vigente != null
-          && changed.hasOnly(['estado', 'prestamo_vigente',
+          && d.cantidad_disponible == 0
+          && changed.hasOnly(['estado', 'prestamo_vigente', 'cantidad_disponible',
                               'actualizado_por_uid', 'actualizado_en'])
           && prestamoAfterActivoDeActivo(d.prestamo_vigente.prestamo_id, activoId);
     }
 
-    // Transición atómica de transferencia de responsable sobre préstamo vigente por Tesla Activo.
+    // Transición atómica de transferencia de responsable sobre préstamo vigente (caja/equipo) por Tesla Activo.
     function esTransferenciaActivoValida(d, changed) {
-      return resource.data.estado == 'Prestado'
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Prestado'
           && d.estado == 'Prestado'
           && resource.data.prestamo_vigente != null
           && d.prestamo_vigente != null
@@ -681,16 +697,20 @@ service cloud.firestore {
           && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id);
     }
 
-    // Transición atómica de regreso operativo (Prestado -> Disponible | En revisión) por Tesla Activo.
+    // Transición atómica de regreso operativo (Prestado -> Disponible | En revisión) para caja/equipo por Tesla Activo.
     function esRegresoActivoValido(d, changed) {
-      return resource.data.estado == 'Prestado'
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Prestado'
           && resource.data.prestamo_vigente != null
           && d.estado in ['Disponible', 'En revisión']
           && (d.estado != 'Disponible' || d.falla_abierta_id == null)
+          && (d.estado == 'Disponible'
+              ? d.cantidad_disponible == 1
+              : d.cantidad_disponible <= 1)
           && (d.falla_abierta_id == null
               || d.falla_abierta_id == resource.data.falla_abierta_id
               || existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id)))
-          && changed.hasOnly(['estado', 'prestamo_vigente',
+          && changed.hasOnly(['estado', 'prestamo_vigente', 'cantidad_disponible',
                               'falla_abierta_id', 'estado_fisico',
                               'ciclos_bateria',
                               'actualizado_por_uid', 'actualizado_en'])
@@ -709,18 +729,72 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id));
     }
 
+    // Operación de préstamo/devolución sobre activo de tipo lote por Tesla Activo (RFC-06C).
+    function esOperacionLoteValida(d, changed) {
+      return resource.data.tipo_control == 'lote'
+          && d.tipo_control == 'lote'
+          && resource.data.estado in ['Disponible', 'Prestado']
+          && resource.data.falla_abierta_id == null
+          && d.prestamo_vigente == null
+          && d.estado == (d.cantidad_disponible == 0 ? 'Prestado' : 'Disponible')
+          && changed.hasOnly(['cantidad_disponible', 'estado',
+                              'actualizado_por_uid', 'actualizado_en']);
+    }
+
+    // Operación de consumo (por unidades o nivel) sobre activo consumible por Tesla Activo (RFC-06C).
+    function esOperacionConsumibleValida(d, changed) {
+      return resource.data.tipo_control == 'consumible'
+          && d.tipo_control == 'consumible'
+          && resource.data.estado == 'Disponible'
+          && d.prestamo_vigente == null
+          && ((resource.data.modo_consumo == 'unidades'
+               && changed.hasOnly(['cantidad_disponible',
+                                   'actualizado_por_uid', 'actualizado_en']))
+              || (resource.data.modo_consumo == 'nivel'
+                  && changed.hasOnly(['nivel_consumible',
+                                      'actualizado_por_uid', 'actualizado_en'])));
+    }
+
+    // Validador compacto de campos mutables para transiciones operativas de tesla_activos (RFC-06C).
+    function esActivoOperativoUpdateValido(d) {
+      return d.estado in ['Disponible', 'Prestado', 'En revisión',
+                          'Mantenimiento', 'Baja', 'Extraviado']
+          && d.estado_fisico in ['Optimo', 'Bueno', 'Desgaste', 'Dañado']
+          && (d.falla_abierta_id == null
+              || (d.falla_abierta_id is string
+                  && d.falla_abierta_id.size() >= 1
+                  && d.falla_abierta_id.size() <= 128))
+          && d.cantidad_disponible is int
+          && d.cantidad_disponible >= 0
+          && d.cantidad_disponible <= d.cantidad_total
+          && ((d.tipo_control == 'consumible' && d.modo_consumo == 'nivel')
+              ? (d.nivel_consumible in ['Lleno', 'Medio', 'Poco', 'Agotado'])
+              : d.nivel_consumible == null)
+          && (d.ciclos_bateria == null
+              || (d.ciclos_bateria is int
+                  && d.ciclos_bateria >= 0
+                  && d.ciclos_bateria <= 5000))
+          && esPrestamoVigenteResumenValido(d.prestamo_vigente)
+          && coherenciaEstadoPrestamo(d);
+    }
+
     // Evaluación unificada de rol sobre perfil ya leído para actualización de tesla_activos.
     function puedeActualizarActivoTeslaConPerfil(p, d, activoId, changed) {
       let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
       let esTesla = esTeslaActivoDePerfil(p);
       let esJefe = esTesla && p.rol_sistema == 'Encargado'
                    && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
-      return ((esJefe || esAdmin) && puedeActualizarActivoAdmin(d))
+      return ((esJefe || esAdmin)
+              && esActivoTeslaValido(d, activoId)
+              && puedeActualizarActivoAdmin(d))
           || (esTesla
+              && esActivoOperativoUpdateValido(d)
               && (esSalidaActivoValida(d, activoId, changed)
                   || esTransferenciaActivoValida(d, changed)
                   || esRegresoActivoValido(d, changed)
-                  || esReporteFallaActivoValido(d, changed)));
+                  || esReporteFallaActivoValido(d, changed)
+                  || esOperacionLoteValida(d, changed)
+                  || esOperacionConsumibleValida(d, changed)));
     }
 
     // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_activos.
@@ -737,34 +811,57 @@ service cloud.firestore {
           && !changed.hasAny(['id', 'version_esquema', 'creado_por_uid', 'creado_en'])
           && d.actualizado_por_uid == request.auth.uid
           && d.actualizado_en == request.time
-          && esActivoTeslaValido(d, activoId)
           && puedeActualizarActivoTeslaPorRol(d, activoId, changed);
     }
 
-    // Verifica que el activo quede en estado 'Prestado' apuntando a prestamoId tras el batch.
-    function activoAfterConPrestamo(activoId, prestamoId) {
+    // Evalúa coherencia post-batch del activo al crear un préstamo (soporta caja/equipo y lote).
+    function activoAfterConPrestamoData(aPath, after, prestamoId, cantidadPrestada) {
+      return after.tipo_control == 'lote'
+          ? (exists(aPath)
+             && after.cantidad_disponible == get(aPath).data.cantidad_disponible - cantidadPrestada)
+          : (after.tipo_control in ['caja', 'equipo']
+             && after.estado == 'Prestado'
+             && after.prestamo_vigente != null
+             && after.prestamo_vigente.prestamo_id == prestamoId);
+    }
+
+    // Verifica que el activo quede coherente con el préstamo tras el batch (RFC-06C).
+    function activoAfterConPrestamo(activoId, prestamoId, cantidadPrestada) {
       let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
       return existsAfter(aPath)
-          && getAfter(aPath).data.estado == 'Prestado'
-          && getAfter(aPath).data.prestamo_vigente != null
-          && getAfter(aPath).data.prestamo_vigente.prestamo_id == prestamoId;
+          && activoAfterConPrestamoData(aPath, getAfter(aPath).data, prestamoId, cantidadPrestada);
+    }
+
+    // Evalúa coherencia post-batch del activo en transferencia (lotes no guardan prestamo_vigente).
+    function activoAfterConResponsableData(after, responsableNombre) {
+      return after.tipo_control == 'lote'
+          || (after.estado == 'Prestado'
+              && after.prestamo_vigente != null
+              && after.prestamo_vigente.responsable_nombre == responsableNombre);
     }
 
     // Verifica que el activo siga 'Prestado' con el nuevo responsable_nombre tras el batch.
     function activoAfterConResponsable(activoId, responsableNombre) {
       let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
       return existsAfter(aPath)
-          && getAfter(aPath).data.estado == 'Prestado'
-          && getAfter(aPath).data.prestamo_vigente != null
-          && getAfter(aPath).data.prestamo_vigente.responsable_nombre == responsableNombre;
+          && activoAfterConResponsableData(getAfter(aPath).data, responsableNombre);
     }
 
-    // Verifica que el activo quede liberado (estado != 'Prestado' y prestamo_vigente == null).
+    // Evalúa coherencia post-batch del activo al cerrar un préstamo (caja/equipo o lote).
+    function activoAfterSinPrestamoData(aPath, after) {
+      return after.tipo_control == 'lote'
+          ? (after.prestamo_vigente == null
+             && exists(aPath)
+             && after.cantidad_disponible >= get(aPath).data.cantidad_disponible)
+          : (after.estado != 'Prestado'
+             && after.prestamo_vigente == null);
+    }
+
+    // Verifica que el activo quede liberado (caja/equipo) o con stock repuesto (lote).
     function activoAfterSinPrestamo(activoId) {
       let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
       return existsAfter(aPath)
-          && getAfter(aPath).data.estado != 'Prestado'
-          && getAfter(aPath).data.prestamo_vigente == null;
+          && activoAfterSinPrestamoData(aPath, getAfter(aPath).data);
     }
 
     // Sub-reglas de actualización de tesla_prestamos/{prestamoId}.
@@ -777,21 +874,50 @@ service cloud.firestore {
           && activoAfterConResponsable(resource.data.activo_id, d.responsable_nombre);
     }
 
-    function puedeRegresarPrestamoNormal(d) {
+    // Devolución parcial de préstamo de lote (mantiene estado 'Activo', RFC-06C).
+    function puedeDevolverParcialPrestamo(d, changed) {
+      return d.estado == 'Activo'
+          && d.cierre_sin_checklist == false
+          && d.cantidad_devuelta >= resource.data.cantidad_devuelta
+          && d.cantidad_danada >= resource.data.cantidad_danada
+          && (d.cantidad_devuelta > resource.data.cantidad_devuelta
+              || d.cantidad_danada > resource.data.cantidad_danada)
+          && (d.cantidad_devuelta + d.cantidad_danada) < d.cantidad_prestada
+          && changed.hasOnly(['cantidad_devuelta', 'cantidad_danada',
+                              'regreso_observaciones',
+                              'actualizado_por_uid', 'actualizado_en']);
+    }
+
+    function puedeRegresarPrestamoNormal(d, changed) {
       return d.estado in ['Devuelto', 'Devuelto con incidencia']
           && d.cierre_sin_checklist == false
+          && d.cantidad_devuelta >= resource.data.cantidad_devuelta
+          && d.cantidad_danada >= resource.data.cantidad_danada
+          && (d.cantidad_devuelta + d.cantidad_danada) == d.cantidad_prestada
           && d.fecha_regreso == request.time
           && d.recibido_por_uid == request.auth.uid
-          && cadena(d.recibido_por_nombre, 1, 160)
+          && d.recibido_por_nombre != null
+          && changed.hasOnly(['estado', 'cantidad_devuelta', 'cantidad_danada',
+                              'fecha_regreso', 'checklist_regreso',
+                              'cierre_sin_checklist', 'regreso_observaciones',
+                              'regreso_media_id', 'recibido_por_uid',
+                              'recibido_por_nombre', 'extras',
+                              'actualizado_por_uid', 'actualizado_en'])
           && activoAfterSinPrestamo(resource.data.activo_id);
     }
 
-    function puedeCerrarPrestamoForzado(d) {
+    function puedeCerrarPrestamoForzado(d, changed) {
       return d.estado in ['Devuelto', 'Devuelto con incidencia', 'Anulado', 'Extraviado']
           && d.fecha_regreso == request.time
           && d.recibido_por_uid == request.auth.uid
-          && cadena(d.recibido_por_nombre, 1, 160)
-          && cadena(d.regreso_observaciones, 3, 500)
+          && d.recibido_por_nombre != null
+          && d.regreso_observaciones.size() >= 3
+          && changed.hasOnly(['estado', 'cantidad_devuelta', 'cantidad_danada',
+                              'fecha_regreso', 'checklist_regreso',
+                              'cierre_sin_checklist', 'regreso_observaciones',
+                              'regreso_media_id', 'recibido_por_uid',
+                              'recibido_por_nombre', 'extras',
+                              'actualizado_por_uid', 'actualizado_en'])
           && activoAfterSinPrestamo(resource.data.activo_id);
     }
 
@@ -803,9 +929,10 @@ service cloud.firestore {
                    && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
       return ((esTesla || esAdmin)
               && (puedeTransferirPrestamo(d, changed)
-                  || puedeRegresarPrestamoNormal(d)))
+                  || puedeDevolverParcialPrestamo(d, changed)
+                  || puedeRegresarPrestamoNormal(d, changed)))
           || ((esJefe || esAdmin)
-              && puedeCerrarPrestamoForzado(d));
+              && puedeCerrarPrestamoForzado(d, changed));
     }
 
     // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_prestamos.
@@ -820,16 +947,89 @@ service cloud.firestore {
       let changed = camposCambiados();
       return isSignedIn()
           && resource.data.estado == 'Activo'
+          && d.id == prestamoId
           && !changed.hasAny(['id', 'activo_id', 'activo_codigo',
                               'activo_nombre', 'es_caja',
                               'contexto_uso', 'fecha_salida',
                               'hora_salida_local', 'avala_uid',
                               'avala_nombre', 'creado_por_uid',
-                              'checklist_salida'])
+                              'checklist_salida', 'tipo_prestamo',
+                              'cantidad_prestada'])
           && d.actualizado_por_uid == request.auth.uid
           && d.actualizado_en == request.time
-          && esPrestamoTeslaValido(d, prestamoId)
+          && esPrestamoUpdateValido(d)
           && puedeActualizarPrestamoPorRol(d, changed);
+    }
+
+    // Evaluación unificada de rol y transiciones para actualización de tesla_operativos_equipo (RFC-06C).
+    function puedeActualizarOperativoEquipoConPerfil(p, d, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      let prev = resource.data.estado;
+      return (esTesla || esAdmin)
+          && ((prev == 'Planeado' && d.estado == 'Planeado'
+               && d.fecha_salida == null
+               && d.fecha_regreso_rapido == null
+               && d.fecha_cierre == null
+               && d.despachado_por_uid == null
+               && d.revisado_por_uid == null
+               && changed.hasOnly(['nombre_operativo', 'descripcion',
+                                   'operativo_cecom_id', 'fecha_programada',
+                                   'responsable_uid', 'responsable_nombre',
+                                   'items_planeados', 'actualizado_por_uid',
+                                   'actualizado_en']))
+              || (prev == 'Planeado' && d.estado == 'En_curso'
+                  && d.fecha_salida is timestamp
+                  && d.despachado_por_uid == request.auth.uid
+                  && d.items_despachados.size() >= 1
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'Planeado' && d.estado == 'Cancelado'
+                  && (esJefe || esAdmin || resource.data.creado_por_uid == request.auth.uid)
+                  && d.fecha_salida == null
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.despachado_por_uid == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'En_curso' && d.estado == 'En_curso'
+                  && !changed.hasAny(['fecha_salida', 'despachado_por_uid',
+                                      'fecha_regreso_rapido', 'fecha_cierre',
+                                      'revisado_por_uid'])
+                  && d.items_despachados.size() >= 1)
+              || (prev == 'En_curso' && d.estado == 'Pendiente_revision'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_regreso_rapido is timestamp
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'En_curso' && d.estado == 'Cerrado'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_cierre is timestamp
+                  && d.revisado_por_uid == request.auth.uid)
+              || (prev == 'Pendiente_revision' && d.estado == 'Cerrado'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_regreso_rapido == resource.data.fecha_regreso_rapido
+                  && d.fecha_cierre is timestamp
+                  && d.revisado_por_uid == request.auth.uid));
+    }
+
+    // Actualización unificada de tesla_operativos_equipo/{operativoId} (1 lectura de perfil, RFC-06C).
+    function puedeActualizarOperativoEquipo(d, operativoId) {
+      let changed = camposCambiados();
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && resource.data.estado in ['Planeado', 'En_curso', 'Pendiente_revision']
+          && !changed.hasAny(['id', 'creado_por_uid', 'creado_en', 'version_esquema'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && esOperativoEquipoValido(d, operativoId)
+          && exists(uPath)
+          && puedeActualizarOperativoEquipoConPerfil(get(uPath).data, d, changed);
     }
 
     // ¿El mapa d pertenece a la ayudantía activa ay (distinta de 'Ninguna')?
@@ -2667,7 +2867,7 @@ service cloud.firestore {
     // Validadores de dominio RFC-06 (Inventario TESLA, Préstamos, Fallas y Media N0)
     // -------------------------------------------------------------
 
-    // Valida un activo del inventario TESLA (26 campos en create; retrocompatible con 25 en update).
+    // Valida un activo del inventario TESLA (33 campos en create; retrocompatible con 32 en update, inline CEL, RFC-06C).
     function esActivoTeslaValido(d, activoId) {
       let camposBase = ['id', 'codigo', 'nombre', 'es_caja', 'categoria',
                         'marca_modelo', 'numero_serie', 'ayudantia_duena', 'estado',
@@ -2675,24 +2875,59 @@ service cloud.firestore {
                         'contenido_esperado', 'prestamo_vigente', 'qr_version',
                         'ciclos_bateria', 'ultimo_conteo_en', 'foto_media_id',
                         'notas', 'extras', 'version_esquema', 'creado_por_uid',
-                        'creado_en', 'actualizado_por_uid', 'actualizado_en'];
+                        'creado_en', 'actualizado_por_uid', 'actualizado_en',
+                        'tipo_control', 'cantidad_total', 'cantidad_disponible',
+                        'modo_consumo', 'nivel_consumible', 'stock_minimo',
+                        'en_estacion_radios'];
       return d.keys().hasAll(camposBase)
-          && (d.size() == 25 || (d.size() == 26 && 'contenedor_padre_id' in d))
-          && (!('contenedor_padre_id' in d) || esContenedorPadreValido(d.contenedor_padre_id, activoId))
+          && (d.size() == 32 || (d.size() == 33 && 'contenedor_padre_id' in d))
+          && (!('contenedor_padre_id' in d)
+              || d.contenedor_padre_id == null
+              || (d.contenedor_padre_id is string
+                  && d.contenedor_padre_id.size() >= 1
+                  && d.contenedor_padre_id.size() <= 80
+                  && d.contenedor_padre_id != activoId))
           && d.id == activoId
-          && cadena(d.codigo, 3, 40)
-          && cadena(d.nombre, 1, 120)
+          && d.codigo is string && d.codigo.size() >= 3 && d.codigo.size() <= 40
+          && d.nombre is string && d.nombre.size() >= 1 && d.nombre.size() <= 120
           && d.es_caja is bool
+          && d.tipo_control in ['caja', 'equipo', 'lote', 'consumible']
+          && ((d.tipo_control == 'caja') == (d.es_caja == true))
+          && d.cantidad_total is int
+          && d.cantidad_total >= 1
+          && d.cantidad_total <= 9999
+          && (!(d.tipo_control in ['caja', 'equipo']) || d.cantidad_total == 1)
+          && d.cantidad_disponible is int
+          && d.cantidad_disponible >= 0
+          && d.cantidad_disponible <= d.cantidad_total
+          && (d.tipo_control == 'consumible'
+              ? (d.modo_consumo in ['unidades', 'nivel'])
+              : d.modo_consumo == null)
+          && ((d.tipo_control == 'consumible' && d.modo_consumo == 'nivel')
+              ? (d.nivel_consumible in ['Lleno', 'Medio', 'Poco', 'Agotado'])
+              : d.nivel_consumible == null)
+          && (d.stock_minimo == null
+              || (d.stock_minimo is int
+                  && d.stock_minimo >= 0
+                  && d.stock_minimo <= d.cantidad_total))
+          && d.en_estacion_radios is bool
+          && (!d.en_estacion_radios || (d.tipo_control == 'equipo' && d.categoria == 'Radio'))
           && d.categoria in ['Radio', 'Bateria', 'Cargador', 'Antena',
                              'Accesorio', 'Caja', 'Herramienta', 'Otro']
-          && cadenaMax(d.marca_modelo, 100)
-          && cadenaMax(d.numero_serie, 80)
+          && d.marca_modelo is string && d.marca_modelo.size() <= 100
+          && d.numero_serie is string && d.numero_serie.size() <= 80
           && d.ayudantia_duena in ['Tesla', 'Logistica', 'Socorros', 'BUPC']
           && d.estado in ['Disponible', 'Prestado', 'En revisión',
                           'Mantenimiento', 'Baja', 'Extraviado']
           && d.estado_fisico in ['Optimo', 'Bueno', 'Desgaste', 'Dañado']
-          && cadenaONull(d.falla_abierta_id, 1, 128)
-          && cadenaONull(d.caja_id, 1, 128)
+          && (d.falla_abierta_id == null
+              || (d.falla_abierta_id is string
+                  && d.falla_abierta_id.size() >= 1
+                  && d.falla_abierta_id.size() <= 128))
+          && (d.caja_id == null
+              || (d.caja_id is string
+                  && d.caja_id.size() >= 1
+                  && d.caja_id.size() <= 128))
           && d.contenido_esperado is list
           && d.contenido_esperado.size() <= 40
           && esPrestamoVigenteResumenValido(d.prestamo_vigente)
@@ -2705,23 +2940,59 @@ service cloud.firestore {
                   && d.ciclos_bateria >= 0
                   && d.ciclos_bateria <= 5000))
           && (d.ultimo_conteo_en == null || d.ultimo_conteo_en is timestamp)
-          && cadenaONull(d.foto_media_id, 1, 128)
-          && cadenaMax(d.notas, 500)
-          && esExtrasValido(d.extras)
+          && (d.foto_media_id == null
+              || (d.foto_media_id is string
+                  && d.foto_media_id.size() >= 1
+                  && d.foto_media_id.size() <= 128))
+          && d.notas is string && d.notas.size() <= 500
+          && d.extras is map && d.extras.keys().size() <= 20
           && d.version_esquema == 1
-          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_por_uid is string && d.creado_por_uid.size() >= 1 && d.creado_por_uid.size() <= 128
           && d.creado_en is timestamp
-          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_por_uid is string && d.actualizado_por_uid.size() >= 1 && d.actualizado_por_uid.size() <= 128
           && d.actualizado_en is timestamp;
     }
 
-    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update).
+    // Verifica rol Jefe Tesla Activo o Administrador Activo sobre perfil ya leído.
+    function esJefeOAdminDePerfil(p) {
+      return (p.estatus == 'Activo' && p.rol_sistema == 'Administrador')
+          || (esTeslaActivoDePerfil(p)
+              && p.rol_sistema == 'Encargado'
+              && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno'));
+    }
+
+    // Alta optimizada de tesla_activos/{activoId} (1 lectura de perfil, 33 campos exactos, RFC-06C).
+    function puedeCrearActivoTesla(d, activoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esJefeOAdminDePerfil(get(uPath).data)
+          && 'contenedor_padre_id' in d
+          && d.estado in ['Disponible', 'Mantenimiento']
+          && d.prestamo_vigente == null
+          && d.falla_abierta_id == null
+          && d.qr_version == 1
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.creado_en == request.time
+          && d.actualizado_en == request.time
+          && esActivoTeslaValido(d, activoId);
+    }
+
+    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update, RFC-06C).
     function esPrestamoTeslaBaseValido(d, prestamoId) {
       return d.id == prestamoId
           && cadena(d.activo_id, 1, 128)
           && cadena(d.activo_codigo, 3, 40)
           && cadena(d.activo_nombre, 1, 120)
           && d.es_caja is bool
+          && d.tipo_prestamo in ['mostrador', 'radio']
+          && d.cantidad_prestada is int
+          && d.cantidad_prestada >= 1
+          && d.cantidad_prestada <= 9999
+          && (d.tipo_prestamo != 'radio' || d.cantidad_prestada == 1)
+          && d.accesorios_extra is list
+          && d.accesorios_extra.size() <= 10
           && d.contexto_uso in ['Operativo', 'Guardia', 'Practica',
                                 'Mantenimiento', 'Externo']
           && cadenaONull(d.evento_id, 1, 128)
@@ -2741,37 +3012,50 @@ service cloud.firestore {
           && esExtrasValido(d.extras);
     }
 
-    // Valida un préstamo de activo TESLA en update (33 campos; retrocompatible con 32).
-    function esPrestamoTeslaValido(d, prestamoId) {
-      let camposBase = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
-                        'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
-                        'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
-                        'responsable_uid', 'responsable_nombre', 'responsable_info',
-                        'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
-                        'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
-                        'motivo', 'checklist_regreso', 'cierre_sin_checklist',
-                        'regreso_observaciones', 'regreso_media_id',
-                        'recibido_por_uid', 'recibido_por_nombre', 'extras',
-                        'creado_por_uid', 'actualizado_por_uid', 'actualizado_en'];
-      return d.keys().hasAll(camposBase)
-          && (d.size() == 32 || (d.size() == 33 && 'checklist_salida' in d))
-          && (!('checklist_salida' in d) || (d.checklist_salida is list && d.checklist_salida.size() <= 80))
-          && esPrestamoTeslaBaseValido(d, prestamoId)
-          && cadenaONull(d.asistencia_id, 1, 128)
-          && cadenaONull(d.equipo_turno_id, 1, 128)
-          && cadena(d.avala_uid, 1, 128)
+    // Validador ligero de campos mutables para update de tesla_prestamos (inline CEL, RFC-06C).
+    function esPrestamoUpdateValido(d) {
+      return (d.size() == 37 || (d.size() == 38 && 'checklist_salida' in d))
           && d.estado in ['Activo', 'Devuelto', 'Devuelto con incidencia',
                           'Anulado', 'Extraviado']
-          && d.fecha_salida is timestamp
+          && d.responsable_nombre is string
+          && d.responsable_nombre.size() >= 1
+          && d.responsable_nombre.size() <= 160
+          && d.responsable_info is string
+          && d.responsable_info.size() <= 200
+          && ((d.responsable_tipo == 'BUPC'
+               && (d.responsable_uid == null
+                   || (d.responsable_uid is string
+                       && d.responsable_uid.size() >= 1
+                       && d.responsable_uid.size() <= 128)))
+              || (d.responsable_tipo == 'Externo'
+                  && d.responsable_uid == null
+                  && d.responsable_info.size() >= 3))
           && (d.fecha_regreso == null || d.fecha_regreso is timestamp)
           && d.checklist_regreso is list
           && d.checklist_regreso.size() <= 40
           && d.cierre_sin_checklist is bool
-          && cadenaONull(d.recibido_por_uid, 1, 128)
-          && cadenaONull(d.recibido_por_nombre, 1, 160)
-          && cadena(d.creado_por_uid, 1, 128)
-          && cadena(d.actualizado_por_uid, 1, 128)
-          && d.actualizado_en is timestamp;
+          && d.regreso_observaciones is string
+          && d.regreso_observaciones.size() <= 500
+          && (d.regreso_media_id == null
+              || (d.regreso_media_id is string
+                  && d.regreso_media_id.size() >= 1
+                  && d.regreso_media_id.size() <= 128))
+          && (d.recibido_por_uid == null
+              || (d.recibido_por_uid is string
+                  && d.recibido_por_uid.size() >= 1
+                  && d.recibido_por_uid.size() <= 128))
+          && (d.recibido_por_nombre == null
+              || (d.recibido_por_nombre is string
+                  && d.recibido_por_nombre.size() >= 1
+                  && d.recibido_por_nombre.size() <= 160))
+          && d.cantidad_devuelta is int
+          && d.cantidad_devuelta >= 0
+          && d.cantidad_devuelta <= d.cantidad_prestada
+          && d.cantidad_danada is int
+          && d.cantidad_danada >= 0
+          && (d.cantidad_devuelta + d.cantidad_danada) <= d.cantidad_prestada
+          && d.extras is map
+          && d.extras.keys().size() <= 20;
     }
 
     // Verifica rol Tesla Activo o Administrador Activo sobre perfil ya leído.
@@ -2780,9 +3064,9 @@ service cloud.firestore {
           || (p.estatus == 'Activo' && p.rol_sistema == 'Administrador');
     }
 
-    // Alta atómica optimizada de tesla_prestamos/{prestamoId} (1 lectura de perfil, 33 campos).
+    // Alta atómica optimizada de tesla_prestamos/{prestamoId} (1 lectura de perfil, 38 campos, RFC-06C).
     function puedeCrearPrestamo(d, prestamoId) {
-      let camposCreate33 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+      let camposCreate38 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
                             'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
                             'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
                             'responsable_uid', 'responsable_nombre', 'responsable_info',
@@ -2792,14 +3076,17 @@ service cloud.firestore {
                             'regreso_observaciones', 'regreso_media_id',
                             'recibido_por_uid', 'recibido_por_nombre', 'extras',
                             'creado_por_uid', 'actualizado_por_uid', 'actualizado_en',
-                            'checklist_salida'];
+                            'checklist_salida', 'tipo_prestamo', 'cantidad_prestada',
+                            'cantidad_devuelta', 'cantidad_danada', 'accesorios_extra'];
       let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
       return isSignedIn()
           && exists(uPath)
           && esTeslaOAdminDePerfil(get(uPath).data)
-          && d.size() == 33
-          && d.keys().hasAll(camposCreate33)
+          && d.size() == 38
+          && d.keys().hasAll(camposCreate38)
           && d.estado == 'Activo'
+          && d.cantidad_devuelta == 0
+          && d.cantidad_danada == 0
           && d.fecha_regreso == null
           && d.cierre_sin_checklist == false
           && d.checklist_regreso is list
@@ -2815,10 +3102,78 @@ service cloud.firestore {
           && d.actualizado_en == request.time
           && esChecklistSalidaValido(d.checklist_salida)
           && esPrestamoTeslaBaseValido(d, prestamoId)
-          && activoAfterConPrestamo(d.activo_id, prestamoId);
+          && activoAfterConPrestamo(d.activo_id, prestamoId, d.cantidad_prestada);
     }
 
-    // Valida un movimiento inmutable del kardex de activos (13 campos exactos; solo create).
+    // Valida un operativo de equipo TESLA (23 campos exactos; create Y update, RFC-06C).
+    function esOperativoEquipoValido(d, operativoId) {
+      let campos23 = ['id', 'nombre_operativo', 'descripcion', 'operativo_cecom_id',
+                      'estado', 'fecha_programada', 'fecha_salida',
+                      'fecha_regreso_rapido', 'fecha_cierre', 'responsable_uid',
+                      'responsable_nombre', 'items_planeados', 'items_despachados',
+                      'consumibles_usados', 'incidencias_regreso', 'notas_cierre',
+                      'creado_por_uid', 'creado_en', 'despachado_por_uid',
+                      'revisado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                      'version_esquema'];
+      return d.size() == 23
+          && d.keys().hasAll(campos23)
+          && d.id == operativoId
+          && cadena(d.nombre_operativo, 3, 120)
+          && cadenaMax(d.descripcion, 300)
+          && cadenaONull(d.operativo_cecom_id, 1, 80)
+          && d.estado in ['Planeado', 'En_curso', 'Pendiente_revision',
+                          'Cerrado', 'Cancelado']
+          && d.fecha_programada is timestamp
+          && (d.fecha_salida == null || d.fecha_salida is timestamp)
+          && (d.fecha_regreso_rapido == null || d.fecha_regreso_rapido is timestamp)
+          && (d.fecha_cierre == null || d.fecha_cierre is timestamp)
+          && cadenaONull(d.responsable_uid, 1, 80)
+          && cadena(d.responsable_nombre, 2, 120)
+          && d.items_planeados is list
+          && d.items_planeados.size() <= 80
+          && d.items_despachados is list
+          && d.items_despachados.size() <= 80
+          && d.consumibles_usados is list
+          && d.consumibles_usados.size() <= 60
+          && d.incidencias_regreso is list
+          && d.incidencias_regreso.size() <= 60
+          && cadenaMax(d.notas_cierre, 500)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadenaONull(d.despachado_por_uid, 1, 80)
+          && cadenaONull(d.revisado_por_uid, 1, 80)
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp
+          && d.version_esquema == 1;
+    }
+
+    // Alta optimizada de tesla_operativos_equipo/{operativoId} (1 lectura de perfil, RFC-06C).
+    function puedeCrearOperativoEquipo(d, operativoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && esOperativoEquipoValido(d, operativoId)
+          && d.creado_por_uid == request.auth.uid
+          && d.creado_en == request.time
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && ((d.estado == 'Planeado'
+               && d.fecha_salida == null
+               && d.fecha_regreso_rapido == null
+               && d.fecha_cierre == null
+               && d.despachado_por_uid == null
+               && d.revisado_por_uid == null)
+              || (d.estado == 'En_curso'
+                  && d.fecha_salida == request.time
+                  && d.despachado_por_uid == request.auth.uid
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null
+                  && d.items_despachados.size() >= 1));
+    }
+
+    // Valida un movimiento inmutable del kardex de activos (13 campos exactos; solo create, RFC-06C).
     function esMovimientoActivoValido(d, movimientoId) {
       let campos = ['id', 'activo_id', 'activo_codigo', 'tipo', 'prestamo_id',
                     'falla_id', 'operativo_id', 'evento_id', 'detalle',
@@ -2831,7 +3186,8 @@ service cloud.firestore {
           && d.tipo in ['Alta', 'Salida', 'Regreso', 'Transferencia', 'Falla',
                         'Reparacion', 'Mantenimiento', 'Conteo',
                         'ReimpresionQR', 'Baja', 'Extravio', 'Ajuste',
-                        'Reubicacion']
+                        'Reubicacion', 'Devolucion_parcial', 'Consumo',
+                        'Salida_operativo', 'Regreso_operativo']
           && cadenaONull(d.prestamo_id, 1, 128)
           && cadenaONull(d.falla_id, 1, 128)
           && cadenaONull(d.operativo_id, 1, 128)
@@ -2841,6 +3197,30 @@ service cloud.firestore {
           && cadena(d.actor_nombre, 1, 160)
           && esExtrasValido(d.extras)
           && d.creado_en is timestamp;
+    }
+
+    // Evaluación de rol sobre perfil ya leído para alta de tesla_movimientos_activo (RFC-06C).
+    function puedeCrearMovimientoActivoConPerfil(p, d) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return (esJefe || esAdmin)
+          || (esTesla
+              && d.tipo in ['Salida', 'Regreso', 'Transferencia', 'Falla',
+                            'Devolucion_parcial', 'Consumo',
+                            'Salida_operativo', 'Regreso_operativo']);
+    }
+
+    // Alta optimizada de tesla_movimientos_activo/{movimientoId} (1 lectura de perfil, RFC-06C).
+    function puedeCrearMovimientoActivo(d, movimientoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && d.actor_uid == request.auth.uid
+          && d.creado_en == request.time
+          && esMovimientoActivoValido(d, movimientoId)
+          && exists(uPath)
+          && puedeCrearMovimientoActivoConPerfil(get(uPath).data, d);
     }
 
     // Valida una falla de activo TESLA (19 campos exactos; create Y update).
@@ -3843,31 +4223,21 @@ service cloud.firestore {
     }
 
     // =============================================================
-    // tesla_activos/{activoId} (RFC-06: Inventario TESLA)
+    // tesla_activos/{activoId} (RFC-06C: Inventario TESLA 2.0)
     // =============================================================
     match /tesla_activos/{activoId} {
 
       // Lectura y listado: integrante Tesla Activo o Administrador Activo.
       allow get, list: if esTeslaActivo() || esAdminActivo();
 
-      // Alta: exclusiva de Jefe Tesla Activo o Administrador Activo,
-      // en estado inicial 'Disponible' o 'Mantenimiento', sin préstamo ni falla.
-      allow create: if (esJefeTesla() || esAdminActivo())
-                    && esActivoTeslaValido(request.resource.data, activoId)
-                    && 'contenedor_padre_id' in request.resource.data
-                    && request.resource.data.estado in ['Disponible', 'Mantenimiento']
-                    && request.resource.data.prestamo_vigente == null
-                    && request.resource.data.falla_abierta_id == null
-                    && request.resource.data.qr_version == 1
-                    && request.resource.data.creado_por_uid == request.auth.uid
-                    && request.resource.data.actualizado_por_uid == request.auth.uid
-                    && request.resource.data.creado_en == request.time
-                    && request.resource.data.actualizado_en == request.time;
+      // Alta: exclusiva de Jefe Tesla Activo o Administrador Activo (1 lectura de perfil),
+      // 33 campos exactos en estado inicial 'Disponible' o 'Mantenimiento', sin préstamo ni falla.
+      allow create: if puedeCrearActivoTesla(request.resource.data, activoId);
 
       // Actualización:
       // (a) Jefe Tesla / Admin Activo: gestión administrativa con invariantes de QR, falla y préstamo.
-      // (b) Integrante Tesla Activo: únicamente transiciones atómicas de salida, transferencia,
-      //     regreso con checklist o reporte de falla.
+      // (b) Integrante Tesla Activo: transiciones atómicas de salida, transferencia,
+      //     regreso con checklist, reporte de falla, operación de lote u operación de consumible.
       allow update: if puedeActualizarActivoTesla(request.resource.data, activoId);
 
       // Nunca se eliminan activos del inventario (se dan de baja lógica).
@@ -3875,22 +4245,23 @@ service cloud.firestore {
     }
 
     // =============================================================
-    // tesla_prestamos/{prestamoId} (RFC-06: Préstamos TESLA)
+    // tesla_prestamos/{prestamoId} (RFC-06C: Préstamos TESLA 2.0)
     // =============================================================
     match /tesla_prestamos/{prestamoId} {
 
       // Lectura y listado: integrante Tesla Activo o Administrador Activo.
       allow get, list: if esTeslaActivo() || esAdminActivo();
 
-      // Alta atómica: Tesla Activo o Administrador Activo, estado inicial 'Activo',
+      // Alta atómica: Tesla Activo o Administrador Activo, 38 campos exactos, estado inicial 'Activo',
       // desacoplado de candado operativo (asistencia_id/equipo_turno_id == null)
-      // y coherente con el activo en el mismo batch.
+      // y coherente con el activo (caja/equipo o lote) en el mismo batch.
       allow create: if puedeCrearPrestamo(request.resource.data, prestamoId);
 
       // Actualización únicamente mientras el préstamo permanezca 'Activo':
       // (a) Transferencia de responsable;
-      // (b) Regreso normal con checklist completo;
-      // (c) Cierre forzado / anulación / extravío exclusivo de Jefe Tesla o Admin.
+      // (b) Devolución parcial de lote;
+      // (c) Regreso normal con checklist completo y suma devuelta+dañada == prestada;
+      // (d) Cierre forzado / anulación / extravío exclusivo de Jefe Tesla o Admin.
       allow update: if puedeActualizarPrestamo(request.resource.data, prestamoId);
 
       // Nunca se eliminan registros de préstamo.
@@ -3898,23 +4269,36 @@ service cloud.firestore {
     }
 
     // =============================================================
-    // tesla_movimientos_activo/{movimientoId} (RFC-06: Kardex inmutable)
+    // tesla_operativos_equipo/{operativoId} (RFC-06C: Operativos de Equipo TESLA 2.0)
+    // =============================================================
+    match /tesla_operativos_equipo/{operativoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: integrante Tesla Activo o Administrador Activo, 23 campos exactos,
+      // en estado inicial 'Planeado' o 'En_curso' (con despacho inmediato).
+      allow create: if puedeCrearOperativoEquipo(request.resource.data, operativoId);
+
+      // Actualización: transiciones controladas Planeado -> En_curso/Cancelado,
+      // En_curso -> En_curso/Pendiente_revision/Cerrado, Pendiente_revision -> Cerrado.
+      allow update: if puedeActualizarOperativoEquipo(request.resource.data, operativoId);
+
+      // Nunca se eliminan operativos de equipo.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_movimientos_activo/{movimientoId} (RFC-06C: Kardex inmutable)
     // =============================================================
     match /tesla_movimientos_activo/{movimientoId} {
 
       // Lectura y listado: integrante Tesla Activo o Administrador Activo.
       allow get, list: if esTeslaActivo() || esAdminActivo();
 
-      // Alta: Tesla Activo (solo movimientos operativos Salida/Regreso/Transferencia/Falla)
-      // o Jefe Tesla / Administrador Activo (todos los tipos del catálogo).
-      allow create: if (esTeslaActivo() || esAdminActivo())
-                    && esMovimientoActivoValido(request.resource.data, movimientoId)
-                    && request.resource.data.actor_uid == request.auth.uid
-                    && request.resource.data.creado_en == request.time
-                    && (request.resource.data.tipo in ['Salida', 'Regreso',
-                                                       'Transferencia', 'Falla']
-                        || esJefeTesla()
-                        || esAdminActivo());
+      // Alta (1 lectura de perfil): Tesla Activo (8 tipos operativos)
+      // o Jefe Tesla / Administrador Activo (todos los 17 tipos del catálogo).
+      allow create: if puedeCrearMovimientoActivo(request.resource.data, movimientoId);
 
       // Inmutable: nunca se edita ni se elimina.
       allow update, delete: if false;
