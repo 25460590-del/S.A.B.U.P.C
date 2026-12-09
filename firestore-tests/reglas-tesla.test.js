@@ -2574,6 +2574,13 @@ function activoTeslaBase(activoId, extra = {}) {
     codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
     nombre: 'Radio Portátil VHF',
     es_caja: false,
+    tipo_control: extra.es_caja ? 'caja' : 'equipo',
+    cantidad_total: 1,
+    cantidad_disponible: 1,
+    modo_consumo: null,
+    nivel_consumible: null,
+    stock_minimo: null,
+    en_estacion_radios: false,
     categoria: 'Radio',
     marca_modelo: 'Motorola DEP450',
     numero_serie: 'SN-1001',
@@ -2607,6 +2614,11 @@ function prestamoTeslaBase(prestamoId, activoId, extra = {}) {
     activo_codigo: `TES-${activoId.slice(-6).toUpperCase()}`,
     activo_nombre: 'Radio Portátil VHF',
     es_caja: false,
+    tipo_prestamo: 'mostrador',
+    cantidad_prestada: 1,
+    cantidad_devuelta: 0,
+    cantidad_danada: 0,
+    accesorios_extra: [],
     contexto_uso: 'Guardia',
     evento_id: 'evGuardia',
     operativo_id: null,
@@ -2743,6 +2755,7 @@ async function sembrarRfc06() {
       activoTeslaBase('actPrest1', {
         codigo: 'TES-RAD-04',
         estado: 'Prestado',
+        cantidad_disponible: 0,
         prestamo_vigente: prestamoResumenValido('prestAct1'),
         creado_en: ahora,
         actualizado_en: ahora,
@@ -2761,6 +2774,7 @@ async function sembrarRfc06() {
       prestamoTeslaBase('prestDev1', 'actDisp1', {
         activo_codigo: 'TES-RAD-01',
         estado: 'Devuelto',
+        cantidad_devuelta: 1,
         fecha_salida: ahora,
         fecha_regreso: ahora,
         recibido_por_uid: 'uBrigTesla',
@@ -2896,6 +2910,7 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
     const b = writeBatch(f);
     b.update(doc(f, 'tesla_activos/actDisp1'), {
       estado: 'Prestado',
+      cantidad_disponible: 0,
       prestamo_vigente: prestamoResumenValido('prestSalida1'),
       actualizado_por_uid: 'uBrigTesla',
       actualizado_en: serverTimestamp(),
@@ -2936,6 +2951,7 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
     const b = writeBatch(f);
     b.update(doc(f, 'tesla_activos/actDisp1'), {
       estado: 'Prestado',
+      cantidad_disponible: 0,
       prestamo_vigente: prestamoResumenValido('prestExt1', {
         responsable_tipo: 'Externo',
         responsable_uid: null,
@@ -3023,6 +3039,7 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
     const b = writeBatch(f);
     b.update(doc(f, 'tesla_activos/actPrest1'), {
       estado: 'Disponible',
+      cantidad_disponible: 1,
       prestamo_vigente: null,
       estado_fisico: 'Bueno',
       ciclos_bateria: 13,
@@ -3031,6 +3048,7 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
     });
     b.update(doc(f, 'tesla_prestamos/prestAct1'), {
       estado: 'Devuelto',
+      cantidad_devuelta: 1,
       fecha_regreso: serverTimestamp(),
       checklist_regreso: [{ item: 'Antena', ok: true }, { item: 'Batería', ok: true }],
       cierre_sin_checklist: false,
@@ -3447,6 +3465,7 @@ describe('RFC-06A-v2: Árbol de Contenedores y Checklist de Salida', () => {
     const b = writeBatch(fBrig);
     b.update(doc(fBrig, 'tesla_activos/actLegacy25'), {
       estado: 'Prestado',
+      cantidad_disponible: 0,
       prestamo_vigente: prestamoResumenValido('prestLeg1'),
       actualizado_por_uid: 'uBrigTesla',
       actualizado_en: serverTimestamp(),
@@ -3488,6 +3507,7 @@ describe('RFC-06A-v2: Árbol de Contenedores y Checklist de Salida', () => {
     const b = writeBatch(f);
     b.update(doc(f, 'tesla_activos/actDisp1'), {
       estado: 'Prestado',
+      cantidad_disponible: 0,
       prestamo_vigente: prestamoResumenValido('prestChkOk'),
       actualizado_por_uid: 'uBrigTesla',
       actualizado_en: serverTimestamp(),
@@ -3593,6 +3613,7 @@ describe('RFC-06A-v2: Árbol de Contenedores y Checklist de Salida', () => {
     });
     b.update(doc(f, 'tesla_prestamos/prestAct1'), {
       estado: 'Devuelto',
+      cantidad_devuelta: 1,
       fecha_regreso: serverTimestamp(),
       checklist_salida: [itemChecklistSalidaValido({ etiqueta: 'Alterado en regreso' })],
       checklist_regreso: [{ item: 'Radio', ok: true }],
@@ -3604,5 +3625,927 @@ describe('RFC-06A-v2: Árbol de Contenedores y Checklist de Salida', () => {
       actualizado_en: serverTimestamp(),
     });
     await assertFails(b.commit());
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Suite RFC-06C: Inventario TESLA 2.0 (18 casos)
+// -----------------------------------------------------------------------------
+
+function operativoEquipoBase(operativoId, extra = {}) {
+  return {
+    id: operativoId,
+    nombre_operativo: 'Operativo Maratón Universitario',
+    descripcion: 'Cobertura de comunicaciones y apoyo en ruta',
+    operativo_cecom_id: null,
+    estado: 'Planeado',
+    fecha_programada: Timestamp.fromDate(new Date('2026-12-15T14:00:00Z')),
+    fecha_salida: null,
+    fecha_regreso_rapido: null,
+    fecha_cierre: null,
+    responsable_uid: 'uBrigTesla',
+    responsable_nombre: 'Brigadista Tesla',
+    items_planeados: [{ activo_id: 'actLote1', cantidad: 4 }],
+    items_despachados: [],
+    consumibles_usados: [],
+    incidencias_regreso: [],
+    notas_cierre: '',
+    creado_por_uid: 'uBrigTesla',
+    creado_en: serverTimestamp(),
+    despachado_por_uid: null,
+    revisado_por_uid: null,
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    version_esquema: 1,
+    ...extra,
+  };
+}
+
+describe('RFC-06C: Inventario TESLA 2.0 (Tipos de control, Devolución parcial, Radios y Operativos)', () => {
+  beforeEach(async () => {
+    await sembrarRfc02();
+    await sembrarRfc06();
+    const ahora = Timestamp.now();
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const f = ctx.firestore();
+      await setDoc(
+        doc(f, 'tesla_activos/actLote1'),
+        activoTeslaBase('actLote1', {
+          codigo: 'TES-LOT-01',
+          nombre: 'Cables de extensión 10m',
+          es_caja: false,
+          tipo_control: 'lote',
+          categoria: 'Accesorio',
+          cantidad_total: 10,
+          cantidad_disponible: 10,
+          stock_minimo: 2,
+          ciclos_bateria: null,
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_activos/actConsUnid'),
+        activoTeslaBase('actConsUnid', {
+          codigo: 'TES-CON-01',
+          nombre: 'Pilas AA alcalinas',
+          es_caja: false,
+          tipo_control: 'consumible',
+          categoria: 'Bateria',
+          cantidad_total: 40,
+          cantidad_disponible: 20,
+          modo_consumo: 'unidades',
+          nivel_consumible: null,
+          stock_minimo: 8,
+          ciclos_bateria: null,
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_activos/actConsNivel'),
+        activoTeslaBase('actConsNivel', {
+          codigo: 'TES-CON-02',
+          nombre: 'Cinta aislante negra',
+          es_caja: false,
+          tipo_control: 'consumible',
+          categoria: 'Otro',
+          cantidad_total: 1,
+          cantidad_disponible: 1,
+          modo_consumo: 'nivel',
+          nivel_consumible: 'Lleno',
+          stock_minimo: null,
+          ciclos_bateria: null,
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_activos/actRadioEst1'),
+        activoTeslaBase('actRadioEst1', {
+          codigo: 'R-01',
+          nombre: 'Radio Estación R-01',
+          es_caja: false,
+          tipo_control: 'equipo',
+          categoria: 'Radio',
+          en_estacion_radios: true,
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_operativos_equipo/opEqPlan1'),
+        operativoEquipoBase('opEqPlan1', {
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_operativos_equipo/opEqCerrado1'),
+        operativoEquipoBase('opEqCerrado1', {
+          estado: 'Cerrado',
+          fecha_salida: ahora,
+          fecha_cierre: ahora,
+          despachado_por_uid: 'uBrigTesla',
+          revisado_por_uid: 'uBrigTesla',
+          items_despachados: [{ activo_id: 'actLote1', cantidad: 2 }],
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_operativos_equipo/opEqCancel1'),
+        operativoEquipoBase('opEqCancel1', {
+          estado: 'Cancelado',
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+    });
+  });
+
+  // ── Activos: 4 tipos de control y operaciones (6) ──────────────────────────
+
+  test('R06c-01: Jefe crea activos válidos para los 4 tipos de control (caja, equipo radio, lote, consumible unidades y nivel)', async () => {
+    const f = db('uJefeTesla');
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_activos/actV2Caja'),
+        activoTeslaBase('actV2Caja', {
+          codigo: 'TES-V2-CAJ',
+          nombre: 'Caja Principal V2',
+          es_caja: true,
+          tipo_control: 'caja',
+          categoria: 'Caja',
+          cantidad_total: 1,
+          cantidad_disponible: 1,
+        }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_activos/actV2Rad'),
+        activoTeslaBase('actV2Rad', {
+          codigo: 'R-09',
+          nombre: 'Radio R-09',
+          es_caja: false,
+          tipo_control: 'equipo',
+          categoria: 'Radio',
+          en_estacion_radios: true,
+        }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_activos/actV2Lote'),
+        activoTeslaBase('actV2Lote', {
+          codigo: 'TES-V2-LOT',
+          nombre: 'Lote Chalecos',
+          es_caja: false,
+          tipo_control: 'lote',
+          categoria: 'Accesorio',
+          cantidad_total: 15,
+          cantidad_disponible: 15,
+          stock_minimo: 3,
+        }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_activos/actV2ConsU'),
+        activoTeslaBase('actV2ConsU', {
+          codigo: 'TES-V2-CU',
+          nombre: 'Cinchos plásticos',
+          es_caja: false,
+          tipo_control: 'consumible',
+          categoria: 'Otro',
+          cantidad_total: 100,
+          cantidad_disponible: 80,
+          modo_consumo: 'unidades',
+          nivel_consumible: null,
+          stock_minimo: 20,
+        }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_activos/actV2ConsN'),
+        activoTeslaBase('actV2ConsN', {
+          codigo: 'TES-V2-CN',
+          nombre: 'Alcohol isopropílico',
+          es_caja: false,
+          tipo_control: 'consumible',
+          categoria: 'Otro',
+          cantidad_total: 1,
+          cantidad_disponible: 1,
+          modo_consumo: 'nivel',
+          nivel_consumible: 'Medio',
+        }),
+      ),
+    );
+  });
+
+  test('R06c-02: Rechaza inconsistencias de tipo_control, cantidades, en_estacion_radios y modo_consumo', async () => {
+    const f = db('uJefeTesla');
+    // caja con es_caja: false
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad1'),
+        activoTeslaBase('actBad1', { codigo: 'TES-BAD-1', tipo_control: 'caja', es_caja: false }),
+      ),
+    );
+    // cantidad_disponible > cantidad_total
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad2'),
+        activoTeslaBase('actBad2', {
+          codigo: 'TES-BAD-2',
+          tipo_control: 'lote',
+          cantidad_total: 5,
+          cantidad_disponible: 6,
+        }),
+      ),
+    );
+    // equipo con cantidad_total != 1
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad3'),
+        activoTeslaBase('actBad3', {
+          codigo: 'TES-BAD-3',
+          tipo_control: 'equipo',
+          cantidad_total: 2,
+          cantidad_disponible: 2,
+        }),
+      ),
+    );
+    // en_estacion_radios: true en categoria != Radio
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad4'),
+        activoTeslaBase('actBad4', {
+          codigo: 'TES-BAD-4',
+          tipo_control: 'equipo',
+          categoria: 'Accesorio',
+          en_estacion_radios: true,
+        }),
+      ),
+    );
+    // modo_consumo != null en no-consumible
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad5'),
+        activoTeslaBase('actBad5', {
+          codigo: 'TES-BAD-5',
+          tipo_control: 'lote',
+          cantidad_total: 5,
+          cantidad_disponible: 5,
+          modo_consumo: 'unidades',
+        }),
+      ),
+    );
+    // nivel_consumible != null en consumible por unidades
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_activos/actBad6'),
+        activoTeslaBase('actBad6', {
+          codigo: 'TES-BAD-6',
+          tipo_control: 'consumible',
+          cantidad_total: 10,
+          cantidad_disponible: 10,
+          modo_consumo: 'unidades',
+          nivel_consumible: 'Lleno',
+        }),
+      ),
+    );
+  });
+
+  test('R06c-03: Brigadista opera lote (disponible -> prestado agotado -> disponible)', async () => {
+    const f = db('uBrigTesla');
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        cantidad_disponible: 6,
+        estado: 'Disponible',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        cantidad_disponible: 0,
+        estado: 'Prestado',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        cantidad_disponible: 10,
+        estado: 'Disponible',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-04: Brigadista ajusta consumible por unidades y por nivel', async () => {
+    const f = db('uBrigTesla');
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_activos/actConsUnid'), {
+        cantidad_disponible: 15,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_activos/actConsNivel'), {
+        nivel_consumible: 'Poco',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-05: Brigadista rechazado al modificar nombre, codigo o cantidad_total en lote/consumible', async () => {
+    const f = db('uBrigTesla');
+    await assertFails(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        nombre: 'Nombre alterado',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        codigo: 'TES-HACK-1',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_activos/actConsUnid'), {
+        cantidad_total: 99,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_activos/actLote1'), {
+        cantidad_disponible: 11,
+        estado: 'Disponible',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-06: Equipo individual actualiza cantidad_disponible coherente en salida (0) y regreso (1)', async () => {
+    const f = db('uBrigTesla');
+    const bFail = writeBatch(f);
+    bFail.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      cantidad_disponible: 1,
+      prestamo_vigente: prestamoResumenValido('prestQtyFail'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bFail.set(
+      doc(f, 'tesla_prestamos/prestQtyFail'),
+      prestamoTeslaBase('prestQtyFail', 'actDisp1', { activo_codigo: 'TES-RAD-01' }),
+    );
+    await assertFails(bFail.commit());
+
+    const bOk = writeBatch(f);
+    bOk.update(doc(f, 'tesla_activos/actDisp1'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: prestamoResumenValido('prestQtyOk'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bOk.set(
+      doc(f, 'tesla_prestamos/prestQtyOk'),
+      prestamoTeslaBase('prestQtyOk', 'actDisp1', { activo_codigo: 'TES-RAD-01' }),
+    );
+    await assertSucceeds(bOk.commit());
+  });
+
+  // ── Préstamos flexibles, devolución parcial y radios (5) ───────────────────
+
+  test('R06c-07: Préstamo mostrador de lote (4), devolución parcial (3, sigue Activo) y cierre final (4)', async () => {
+    const f = db('uBrigTesla');
+    // Salida de 4 unidades del lote (10 -> 6)
+    const bSal = writeBatch(f);
+    bSal.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 6,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bSal.set(
+      doc(f, 'tesla_prestamos/prestLote1'),
+      prestamoTeslaBase('prestLote1', 'actLote1', {
+        activo_codigo: 'TES-LOT-01',
+        activo_nombre: 'Cables de extensión 10m',
+        tipo_prestamo: 'mostrador',
+        cantidad_prestada: 4,
+      }),
+    );
+    await assertSucceeds(bSal.commit());
+
+    // Devolución parcial de 3 unidades (lote 6 -> 9, préstamo sigue Activo)
+    const bPar = writeBatch(f);
+    bPar.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 9,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bPar.update(doc(f, 'tesla_prestamos/prestLote1'), {
+      cantidad_devuelta: 3,
+      regreso_observaciones: 'Devuelve 3, resta 1 en campo',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(bPar.commit());
+
+    // Cierre final devolviendo la 4ª unidad (lote 9 -> 10, préstamo Devuelto)
+    const bFin = writeBatch(f);
+    bFin.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 10,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bFin.update(doc(f, 'tesla_prestamos/prestLote1'), {
+      estado: 'Devuelto',
+      cantidad_devuelta: 4,
+      fecha_regreso: serverTimestamp(),
+      checklist_regreso: [{ item: 'Cables', ok: true }],
+      cierre_sin_checklist: false,
+      regreso_observaciones: 'Saldo completo',
+      recibido_por_uid: 'uBrigTesla',
+      recibido_por_nombre: 'Brigadista Tesla',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(bFin.commit());
+  });
+
+  test('R06c-08: Devolución parcial con unidades dañadas y cierre final con incidencia', async () => {
+    const f = db('uBrigTesla');
+    const bSal = writeBatch(f);
+    bSal.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 6,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bSal.set(
+      doc(f, 'tesla_prestamos/prestLoteDan'),
+      prestamoTeslaBase('prestLoteDan', 'actLote1', {
+        activo_codigo: 'TES-LOT-01',
+        cantidad_prestada: 4,
+      }),
+    );
+    await assertSucceeds(bSal.commit());
+
+    // Parcial: 2 devueltas + 1 dañada (< 4)
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteDan'), {
+        cantidad_devuelta: 2,
+        cantidad_danada: 1,
+        regreso_observaciones: '1 cable con clavija rota',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Cierre final: 3 devueltas + 1 dañada == 4
+    const bFin = writeBatch(f);
+    bFin.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 9,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bFin.update(doc(f, 'tesla_prestamos/prestLoteDan'), {
+      estado: 'Devuelto con incidencia',
+      cantidad_devuelta: 3,
+      cantidad_danada: 1,
+      fecha_regreso: serverTimestamp(),
+      cierre_sin_checklist: false,
+      regreso_observaciones: 'Cerrado con 1 dañado',
+      recibido_por_uid: 'uBrigTesla',
+      recibido_por_nombre: 'Brigadista Tesla',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(bFin.commit());
+  });
+
+  test('R06c-09: Rechaza decremento en devolución parcial, exceso sobre prestada y cierre incompleto', async () => {
+    const f = db('uBrigTesla');
+    const bSal = writeBatch(f);
+    bSal.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 6,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bSal.set(
+      doc(f, 'tesla_prestamos/prestLoteErr'),
+      prestamoTeslaBase('prestLoteErr', 'actLote1', {
+        activo_codigo: 'TES-LOT-01',
+        cantidad_prestada: 4,
+      }),
+    );
+    await assertSucceeds(bSal.commit());
+
+    // Primero parcial válido a 2
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteErr'), {
+        cantidad_devuelta: 2,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Decremento (2 -> 1) falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteErr'), {
+        cantidad_devuelta: 1,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Exceso (devuelta 3 + danada 2 = 5 > 4) falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteErr'), {
+        cantidad_devuelta: 3,
+        cantidad_danada: 2,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Cierre normal sin saldar el total (2 < 4) falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteErr'), {
+        estado: 'Devuelto',
+        cantidad_devuelta: 2,
+        fecha_regreso: serverTimestamp(),
+        cierre_sin_checklist: false,
+        recibido_por_uid: 'uBrigTesla',
+        recibido_por_nombre: 'Brigadista Tesla',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-10: Préstamo tipo radio con accesorios_extra válido y rechazo si cantidad_prestada > 1 o > 10 accesorios', async () => {
+    const f = db('uBrigTesla');
+    // Radio con cantidad_prestada: 2 falla
+    const bBadQty = writeBatch(f);
+    bBadQty.update(doc(f, 'tesla_activos/actRadioEst1'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: prestamoResumenValido('prestRadBad1'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bBadQty.set(
+      doc(f, 'tesla_prestamos/prestRadBad1'),
+      prestamoTeslaBase('prestRadBad1', 'actRadioEst1', {
+        activo_codigo: 'R-01',
+        tipo_prestamo: 'radio',
+        cantidad_prestada: 2,
+      }),
+    );
+    await assertFails(bBadQty.commit());
+
+    // Radio con 11 accesorios falla
+    const bBadAcc = writeBatch(f);
+    bBadAcc.update(doc(f, 'tesla_activos/actRadioEst1'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: prestamoResumenValido('prestRadBad2'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bBadAcc.set(
+      doc(f, 'tesla_prestamos/prestRadBad2'),
+      prestamoTeslaBase('prestRadBad2', 'actRadioEst1', {
+        activo_codigo: 'R-01',
+        tipo_prestamo: 'radio',
+        cantidad_prestada: 1,
+        accesorios_extra: Array.from({ length: 11 }, (_, i) => `Acc ${i}`),
+      }),
+    );
+    await assertFails(bBadAcc.commit());
+
+    // Radio válido con accesorios_extra
+    const bOk = writeBatch(f);
+    bOk.update(doc(f, 'tesla_activos/actRadioEst1'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: prestamoResumenValido('prestRadOk'),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bOk.set(
+      doc(f, 'tesla_prestamos/prestRadOk'),
+      prestamoTeslaBase('prestRadOk', 'actRadioEst1', {
+        activo_codigo: 'R-01',
+        tipo_prestamo: 'radio',
+        cantidad_prestada: 1,
+        accesorios_extra: ['Chícharo', 'Batería extra'],
+      }),
+    );
+    await assertSucceeds(bOk.commit());
+  });
+
+  test('R06c-11: Transferencia de préstamo de lote conserva cantidades y rechaza mutar tipo_prestamo o cantidad_prestada', async () => {
+    const f = db('uBrigTesla');
+    const bSal = writeBatch(f);
+    bSal.update(doc(f, 'tesla_activos/actLote1'), {
+      cantidad_disponible: 7,
+      estado: 'Disponible',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bSal.set(
+      doc(f, 'tesla_prestamos/prestLoteTr'),
+      prestamoTeslaBase('prestLoteTr', 'actLote1', {
+        activo_codigo: 'TES-LOT-01',
+        cantidad_prestada: 3,
+      }),
+    );
+    await assertSucceeds(bSal.commit());
+
+    // Transferencia válida
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteTr'), {
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigTeslaRadio',
+        responsable_nombre: 'Operador Radio 1',
+        responsable_info: '',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Mutar tipo_prestamo o cantidad_prestada falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteTr'), {
+        tipo_prestamo: 'radio',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestLoteTr'), {
+        cantidad_prestada: 5,
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  // ── Operativos de equipo: tesla_operativos_equipo (5) ──────────────────────
+
+  test('R06c-12: Ciclo completo Planeado -> edición -> En_curso -> actualización -> Pendiente_revision -> Cerrado', async () => {
+    const f = db('uBrigTesla');
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_operativos_equipo/opEqCiclo1'),
+        operativoEquipoBase('opEqCiclo1'),
+      ),
+    );
+    // Edición en Planeado
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqCiclo1'), {
+        nombre_operativo: 'Operativo Maratón Universitario (Actualizado)',
+        items_planeados: [{ activo_id: 'actLote1', cantidad: 6 }],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Despacho Planeado -> En_curso
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqCiclo1'), {
+        estado: 'En_curso',
+        fecha_salida: serverTimestamp(),
+        despachado_por_uid: 'uBrigTesla',
+        items_despachados: [{ activo_id: 'actLote1', cantidad: 6 }],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Agregado en curso (En_curso -> En_curso)
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqCiclo1'), {
+        items_despachados: [
+          { activo_id: 'actLote1', cantidad: 6 },
+          { activo_id: 'actDisp1', cantidad: 1 },
+        ],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Regreso rápido En_curso -> Pendiente_revision
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqCiclo1'), {
+        estado: 'Pendiente_revision',
+        fecha_regreso_rapido: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Revisión y cierre Pendiente_revision -> Cerrado (por otro integrante Tesla)
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_operativos_equipo/opEqCiclo1'), {
+        estado: 'Cerrado',
+        fecha_cierre: serverTimestamp(),
+        revisado_por_uid: 'uBrigTeslaRadio',
+        consumibles_usados: [{ activo_id: 'actConsUnid', cantidad: 4 }],
+        incidencias_regreso: [{ descripcion: 'Cable sucio', severidad: 'Leve' }],
+        notas_cierre: 'Todo verificado e inventariado',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-13: Ciclo directo En_curso en create -> Cerrado inmediato', async () => {
+    const f = db('uBrigTesla');
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'tesla_operativos_equipo/opEqDirecto1'),
+        operativoEquipoBase('opEqDirecto1', {
+          estado: 'En_curso',
+          fecha_salida: serverTimestamp(),
+          despachado_por_uid: 'uBrigTesla',
+          items_despachados: [{ activo_id: 'actDisp1', cantidad: 1 }],
+        }),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqDirecto1'), {
+        estado: 'Cerrado',
+        fecha_cierre: serverTimestamp(),
+        revisado_por_uid: 'uBrigTesla',
+        notas_cierre: 'Revisión inmediata sin incidencias',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-14: Cancelación de Planeado permitida a creador y Jefatura, rechazada a otro brigadista', async () => {
+    // Otro brigadista no creador falla
+    await assertFails(
+      updateDoc(doc(db('uBrigTeslaRadio'), 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'Cancelado',
+        actualizado_por_uid: 'uBrigTeslaRadio',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Jefe Tesla puede cancelar aunque no sea creador
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'Cancelado',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Creador propio puede cancelar su planeado
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_operativos_equipo/opEqPlanPropio'),
+        operativoEquipoBase('opEqPlanPropio'),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigTesla'), 'tesla_operativos_equipo/opEqPlanPropio'), {
+        estado: 'Cancelado',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06c-15: Bloqueo total de update en Cerrado/Cancelado (incluso Admin) y prohibición de delete', async () => {
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_operativos_equipo/opEqCerrado1'), {
+        notas_cierre: 'Alterado tras cierre',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uAdminCap'), 'tesla_operativos_equipo/opEqCancel1'), {
+        estado: 'Planeado',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      deleteDoc(doc(db('uAdminCap'), 'tesla_operativos_equipo/opEqPlan1')),
+    );
+  });
+
+  test('R06c-16: Rechaza saltos de estado inválidos y acceso de usuario Socorros en tesla_operativos_equipo', async () => {
+    const f = db('uBrigTesla');
+    // Planeado -> Cerrado falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'Cerrado',
+        fecha_cierre: serverTimestamp(),
+        revisado_por_uid: 'uBrigTesla',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Planeado -> Pendiente_revision falla
+    await assertFails(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'Pendiente_revision',
+        fecha_regreso_rapido: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Pendiente_revision -> En_curso falla
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'En_curso',
+        fecha_salida: serverTimestamp(),
+        despachado_por_uid: 'uBrigTesla',
+        items_despachados: [{ activo_id: 'actLote1', cantidad: 2 }],
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'Pendiente_revision',
+        fecha_regreso_rapido: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_operativos_equipo/opEqPlan1'), {
+        estado: 'En_curso',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    // Socorros bloqueado para leer/listar/crear
+    await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_operativos_equipo/opEqPlan1')));
+    await assertFails(getDocs(collection(db('uJefeSocorros'), 'tesla_operativos_equipo')));
+    await assertFails(
+      setDoc(
+        doc(db('uBrigSocorros'), 'tesla_operativos_equipo/opEqSocFail'),
+        operativoEquipoBase('opEqSocFail', {
+          creado_por_uid: 'uBrigSocorros',
+          actualizado_por_uid: 'uBrigSocorros',
+        }),
+      ),
+    );
+  });
+
+  // ── Movimientos nuevos en tesla_movimientos_activo (2) ─────────────────────
+
+  test('R06c-17: Brigadista crea movimientos con los 4 nuevos tipos operativos RFC-06C', async () => {
+    const f = db('uBrigTesla');
+    for (const [idx, tipo] of ['Devolucion_parcial', 'Consumo', 'Salida_operativo', 'Regreso_operativo'].entries()) {
+      await assertSucceeds(
+        setDoc(
+          doc(f, `tesla_movimientos_activo/movV2_${idx}`),
+          movimientoActivoBase(`movV2_${idx}`, 'actLote1', {
+            activo_codigo: 'TES-LOT-01',
+            tipo,
+            detalle: `Movimiento operativo ${tipo}`,
+          }),
+        ),
+      );
+    }
+  });
+
+  test('R06c-18: Rechaza tipo de movimiento no catalogado y mantiene inmutabilidad', async () => {
+    const f = db('uJefeTesla');
+    await assertFails(
+      setDoc(
+        doc(f, 'tesla_movimientos_activo/movInvalido'),
+        movimientoActivoBase('movInvalido', 'actLote1', {
+          tipo: 'TipoInventado',
+          actor_uid: 'uJefeTesla',
+          actor_nombre: 'Jefe Tesla',
+        }),
+      ),
+    );
   });
 });
