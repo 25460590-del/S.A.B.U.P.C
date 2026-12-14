@@ -3269,6 +3269,7 @@ service cloud.firestore {
           && d.data_base64 is string
           && d.data_base64.size() >= 1
           && d.data_base64.size() <= 716800
+          && d.data_base64.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$')
           && d.bytes_originales is int
           && d.bytes_originales >= 1
           && d.bytes_originales <= 20000000

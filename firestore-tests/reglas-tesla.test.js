@@ -2701,7 +2701,7 @@ function mediaTeslaBase(mediaId, extra = {}) {
     entidad_tipo: 'activo',
     entidad_id: 'actDisp1',
     mime_type: 'image/webp',
-    data_base64: 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    data_base64: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
     bytes_originales: 120000,
     creado_por_uid: 'uBrigTesla',
     creado_en: serverTimestamp(),
@@ -3323,7 +3323,9 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
     await assertFails(
       setDoc(
         doc(db('uBrigTesla'), 'tesla_media/medBigFail'),
-        mediaTeslaBase('medBigFail', { data_base64: 'A'.repeat(716801) }),
+        mediaTeslaBase('medBigFail', {
+          data_base64: `data:image/webp;base64,${'A'.repeat(716780)}`,
+        }),
       ),
     );
   });
@@ -3335,6 +3337,29 @@ describe('RFC-06: Inventario TESLA, Préstamos, Fallas y Media N0', () => {
   test('R06-36: Brigadista intenta delete media falla y Jefe elimina media', async () => {
     await assertFails(deleteDoc(doc(db('uBrigTesla'), 'tesla_media/medBase1')));
     await assertSucceeds(deleteDoc(doc(db('uJefeTesla'), 'tesla_media/medBase1')));
+  });
+
+  test("R06-37: Rechaza data:image/svg+xml;base64 en tesla_media aunque mime_type sea 'image/webp'", async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_media/medSvgFail'),
+        mediaTeslaBase('medSvgFail', {
+          mime_type: 'image/webp',
+          data_base64: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+',
+        }),
+      ),
+    );
+  });
+
+  test('R06-38: Rechaza URL externa en data_base64 de tesla_media', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_media/medUrlFail'),
+        mediaTeslaBase('medUrlFail', {
+          data_base64: 'https://evil.example/pixel.png',
+        }),
+      ),
+    );
   });
 });
 

@@ -6,6 +6,7 @@ import { CATEGORIAS_OPERATIVO } from '../constants/catalogos'
 import { db } from '../lib/firebase'
 import { normalizarNombrePropio } from '../lib/nombres'
 import type { AyudantiaActiva } from '../lib/permisos'
+import { sanitizarFilaExportacion } from '../lib/sanitizarExportacion'
 import type {
   AsistenciaPersonal,
   CategoriaOperativo,
@@ -295,50 +296,56 @@ export function exportarExpedienteExcel(
 
   const hojaAsistencias = XLSX.utils.json_to_sheet(
     datos.asistencias.length > 0
-      ? datos.asistencias.map((a) => ({
-          Brigadista: normalizarNombrePropio(a.usuario_nombre),
-          Cuenta: a.usuario_cuenta,
-          Grupo: a.grupo_operativo,
-          Ayudantía: a.ayudantia_slot,
-          'Rol en Turno': a.rol_en_turno,
-          Estado: a.estado_operativo,
-          Entrada: formatearFechaHora(a.hora_entrada?.toMillis()),
-          Salida: formatearFechaHora(a.hora_salida?.toMillis()),
-          'Horas Totales': a.horas_totales ?? 0,
-          'Método Entrada': a.metodo_entrada,
-          'BUPC Pendientes': a.equipos_bupc_pendientes,
-        }))
+      ? datos.asistencias.map((a) =>
+          sanitizarFilaExportacion({
+            Brigadista: normalizarNombrePropio(a.usuario_nombre),
+            Cuenta: a.usuario_cuenta,
+            Grupo: a.grupo_operativo,
+            Ayudantía: a.ayudantia_slot,
+            'Rol en Turno': a.rol_en_turno,
+            Estado: a.estado_operativo,
+            Entrada: formatearFechaHora(a.hora_entrada?.toMillis()),
+            Salida: formatearFechaHora(a.hora_salida?.toMillis()),
+            'Horas Totales': a.horas_totales ?? 0,
+            'Método Entrada': a.metodo_entrada,
+            'BUPC Pendientes': a.equipos_bupc_pendientes,
+          }),
+        )
       : [{ Aviso: 'Sin asistencias registradas en este operativo' }],
   )
   XLSX.utils.book_append_sheet(wb, hojaAsistencias, 'Asistencias')
 
   const hojaEquipos = XLSX.utils.json_to_sheet(
     datos.equipos.length > 0
-      ? datos.equipos.map((e) => ({
-          Brigadista: normalizarNombrePropio(e.usuario_nombre),
-          Artículo: e.nombre_articulo,
-          Folio: e.codigo_inventario,
-          Origen: e.origen_material,
-          Estado: e.estado_reporte,
-          Devuelto: e.devuelto ? 'Sí' : 'No',
-          'Falla Reportada': e.falla_reportada,
-          'Acta de Incidencia': e.acta_incidencia?.motivo ?? '',
-        }))
+      ? datos.equipos.map((e) =>
+          sanitizarFilaExportacion({
+            Brigadista: normalizarNombrePropio(e.usuario_nombre),
+            Artículo: e.nombre_articulo,
+            Folio: e.codigo_inventario,
+            Origen: e.origen_material,
+            Estado: e.estado_reporte,
+            Devuelto: e.devuelto ? 'Sí' : 'No',
+            'Falla Reportada': e.falla_reportada,
+            'Acta de Incidencia': e.acta_incidencia?.motivo ?? '',
+          }),
+        )
       : [{ Aviso: 'Sin equipos registrados en este operativo' }],
   )
   XLSX.utils.book_append_sheet(wb, hojaEquipos, 'Equipos y Actas')
 
   const hojaRadio = XLSX.utils.json_to_sheet(
     datos.registrosRadio.length > 0
-      ? datos.registrosRadio.map((r) => ({
-          Hora: r.hora_original,
-          ORIGEN: r.origen,
-          DESTINO: r.destinos.join(', '),
-          Actividades: r.actividades,
-          'Registrado por': normalizarNombrePropio(r.registrado_por),
-          Editado: r.fue_editado ? 'Sí' : 'No',
-          'Respaldo Original': r.actividad_original_respaldo ?? '',
-        }))
+      ? datos.registrosRadio.map((r) =>
+          sanitizarFilaExportacion({
+            Hora: r.hora_original,
+            ORIGEN: r.origen,
+            DESTINO: r.destinos.join(', '),
+            Actividades: r.actividades,
+            'Registrado por': normalizarNombrePropio(r.registrado_por),
+            Editado: r.fue_editado ? 'Sí' : 'No',
+            'Respaldo Original': r.actividad_original_respaldo ?? '',
+          }),
+        )
       : [{ Aviso: 'Sin transmisiones de radio registradas en este operativo' }],
   )
   XLSX.utils.book_append_sheet(wb, hojaRadio, 'Bitácora Radio')

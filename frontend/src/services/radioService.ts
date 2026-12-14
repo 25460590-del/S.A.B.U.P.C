@@ -27,6 +27,7 @@ import { SEMILLA_REBACE_V2 } from '../constants/rebaceSeed'
 import { despacharEscrituraOffline, estaEnLinea } from '../lib/colaOffline'
 import { db } from '../lib/firebase'
 import { esEncargado } from '../lib/permisos'
+import { sanitizarFilaExportacion } from '../lib/sanitizarExportacion'
 import type {
   CanalRadio,
   ClaveRebace,
@@ -311,16 +312,18 @@ export function exportarBitacoraCsvLocal(
   nombreCanal: string,
   registros: RegistroBitacoraRadio[],
 ): void {
-  const filas = [...registros].reverse().map((r) => ({
-    Hora: r.hora_original,
-    ORIGEN: r.origen,
-    DESTINO: r.destinos.join(', '),
-    Actividades: r.actividades,
-    'Registrado por': r.registrado_por,
-    Editado: r.fue_editado ? 'Sí' : 'No',
-    'Respaldo original': r.actividad_original_respaldo ?? '',
-    'Editado por': r.editado_por ?? '',
-  }))
+  const filas = [...registros].reverse().map((r) =>
+    sanitizarFilaExportacion({
+      Hora: r.hora_original,
+      ORIGEN: r.origen,
+      DESTINO: r.destinos.join(', '),
+      Actividades: r.actividades,
+      'Registrado por': r.registrado_por,
+      Editado: r.fue_editado ? 'Sí' : 'No',
+      'Respaldo original': r.actividad_original_respaldo ?? '',
+      'Editado por': r.editado_por ?? '',
+    }),
+  )
 
   const hoja = XLSX.utils.json_to_sheet(filas)
   const csv = XLSX.utils.sheet_to_csv(hoja)

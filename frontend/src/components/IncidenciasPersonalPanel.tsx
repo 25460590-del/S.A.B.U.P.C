@@ -15,6 +15,7 @@ import { GRAVEDADES_INCIDENCIA, TIPOS_INCIDENCIA_PERSONAL } from '../constants/c
 import { useDirectorio } from '../context/DirectorioContext'
 import { normalizarNombrePropio } from '../lib/nombres'
 import { ayudantiaJefatura, esAdmin, puedeGestionarBrigadista } from '../lib/permisos'
+import { sanitizarFilaExportacion } from '../lib/sanitizarExportacion'
 import { mensajeDeError, nombreCompleto } from '../services/authService'
 import {
   escucharActasMaterialBupc,
@@ -336,17 +337,19 @@ export function IncidenciasPersonalPanel({ actor }: IncidenciasPersonalPanelProp
 
   function exportarCsv() {
     if (filtradas.length === 0) return
-    const filas = filtradas.map((i) => ({
-      Fecha: formatearFechaHora(i.fechaMs),
-      Categoría: i.origen === 'material' ? 'Material BUPC' : 'Personal',
-      Integrante: i.usuarioNombre,
-      Subgrupo: i.subgrupo,
-      Tipo: i.etiquetaTipo,
-      Severidad: i.severidad,
-      Operativo: i.operativoNombre,
-      Descripción: i.descripcion,
-      'Registrado por': i.registradoPor,
-    }))
+    const filas = filtradas.map((i) =>
+      sanitizarFilaExportacion({
+        Fecha: formatearFechaHora(i.fechaMs),
+        Categoría: i.origen === 'material' ? 'Material BUPC' : 'Personal',
+        Integrante: i.usuarioNombre,
+        Subgrupo: i.subgrupo,
+        Tipo: i.etiquetaTipo,
+        Severidad: i.severidad,
+        Operativo: i.operativoNombre,
+        Descripción: i.descripcion,
+        'Registrado por': i.registradoPor,
+      }),
+    )
     const hoja = XLSX.utils.json_to_sheet(filas)
     const csv = XLSX.utils.sheet_to_csv(hoja)
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
