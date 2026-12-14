@@ -470,12 +470,24 @@ service cloud.firestore {
           && esOperadorRadioDoc(get(uPath).data);
     }
 
+    // ¿El usuario autenticado puede operar CECOM / Radio v2 (cualquier ayudantía/etapa
+    // con estatus Activo y autorizado_radio == true, o Administrador Activo)? (RFC-03A)
+    function puedeRadioCecom() {
+      return puedeUsarRadio();
+    }
+
+    // ¿El mapa de perfil u corresponde a un operador de radio válido en CECOM (RFC-03A)?
+    function esOperadorRadioCecomDoc(u) {
+      return u.estatus == 'Activo'
+          && (u.rol_sistema == 'Administrador' || u.autorizado_radio == true);
+    }
+
     // ¿El uid indicado corresponde a un operador de radio válido en usuarios/{uid}?
     function esOperadorRadioValido(uid) {
       let uPath = /databases/$(database)/documents/usuarios/$(uid);
       return cadena(uid, 1, 128)
           && exists(uPath)
-          && esOperadorRadioDoc(get(uPath).data);
+          && esOperadorRadioCecomDoc(get(uPath).data);
     }
 
     // Documento de evento CECOM por ID.
@@ -2450,7 +2462,7 @@ service cloud.firestore {
           && (
             (
               ((resource.data.registrado_por_uid == request.auth.uid
-                && puedeRadioTesla())
+                && puedeRadioCecom())
                || esJefeTesla()
                || esAdminActivo())
               && request.resource.data.hora_original == resource.data.hora_original
@@ -2470,7 +2482,7 @@ service cloud.firestore {
               && cadena(request.resource.data.motivo_edicion, 3, 250)
             )
             || (
-              puedeRadioTesla()
+              puedeRadioCecom()
               && changed.hasOnly(['requiere_seguimiento', 'atendido_en',
                                   'atendido_por', 'atendido_por_uid',
                                   'triage_pendiente', 'actualizado_en'])
@@ -2609,7 +2621,7 @@ service cloud.firestore {
 
     function turnoCierreCoherenteConEvento(eventoId, turnoId) {
       let evAfter = getAfter(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)).data;
-      return (puedeRadioTesla()
+      return (puedeRadioCecom()
               && evAfter.estado == 'Abierta'
               && evAfter.turno_activo_id is string
               && evAfter.turno_activo_id != turnoId
@@ -3726,7 +3738,7 @@ service cloud.firestore {
              && request.resource.data.creado_por_uid == request.auth.uid
              && request.resource.data.creado_en == request.time
              && request.resource.data.actualizado_en == request.time)
-          : ((puedeRadioTesla() || esJefeTesla())
+          : ((puedeRadioCecom() || esJefeTesla())
              && esCanalRadioV2Valido(request.resource.data, canalId)
              && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
                                              request.resource.data.operativo_id)
@@ -3745,7 +3757,7 @@ service cloud.firestore {
                                            'actualizado_en'])
              && request.resource.data.actualizado_en == request.time
              && esCanalRadioValido(request.resource.data, canalId))
-          : ((puedeRadioTesla() || esJefeTesla())
+          : ((puedeRadioCecom() || esJefeTesla())
              && eventoCecomAbiertoYCoherente(resource.data.evento_id,
                                              resource.data.operativo_id)
              && camposCambiados().hasOnly(['unidades_participantes',
@@ -3782,7 +3794,7 @@ service cloud.firestore {
              && request.resource.data.editado_por == null
              && request.resource.data.creado_en == request.time
              && request.resource.data.actualizado_en == request.time)
-          : (puedeRadioTesla()
+          : (puedeRadioCecom()
              && esRegistroBitacoraRadioV2Valido(request.resource.data, registroId)
              && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
                                              request.resource.data.operativo_id)
@@ -3845,8 +3857,8 @@ service cloud.firestore {
     // =============================================================
     match /tesla_eventos_cecom/{eventoId} {
 
-      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
-      allow get, list: if esTeslaActivo() || esAdminActivo();
+      // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+      allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
 
       // Alta: Jefe Tesla Activo o Administrador Activo, estado inicial 'Abierta'
       // y coherencia entre tipo ('Guardia' vs 'Operativo') y operativo_id.
@@ -3879,7 +3891,7 @@ service cloud.firestore {
                     && esEventoCecomValido(request.resource.data, eventoId)
                     && request.resource.data.actualizado_en == request.time
                     && (
-                      (puedeRadioTesla()
+                      (puedeRadioCecom()
                        && camposCambiados().hasOnly(['turno_activo_id', 'actualizado_en'])
                        && request.resource.data.turno_activo_id is string
                        && turnoNuevoCoherenteEnEvento(eventoId,
@@ -3910,12 +3922,12 @@ service cloud.firestore {
       // -----------------------------------------------------------
       match /turnos/{turnoId} {
 
-        // Lectura y listado: integrante Tesla Activo o Administrador Activo.
-        allow get, list: if esTeslaActivo() || esAdminActivo();
+        // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+        allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
 
         // Alta atómica en batch junto con actualización de turno_activo_id del evento
         // (y cierre del turno previo cuando relevo_de != null).
-        allow create: if puedeRadioTesla()
+        allow create: if puedeRadioCecom()
                       && esTurnoCecomValido(request.resource.data, eventoId, turnoId)
                       && operadoresRadioListaValida(request.resource.data.operadores_uids)
                       && request.resource.data.estado == 'Activo'
@@ -4038,8 +4050,8 @@ service cloud.firestore {
     // =============================================================
     match /tesla_operadores_radio/{uid} {
 
-      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
-      allow get, list: if esTeslaActivo() || esAdminActivo();
+      // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+      allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
 
       // Alta y actualización: Jefe Tesla Activo (solo integrantes Tesla) o
       // Administrador Activo; si activo == true exige operador de radio válido.
@@ -4060,8 +4072,8 @@ service cloud.firestore {
     // =============================================================
     match /tesla_config/{docId} {
 
-      // Lectura puntual exclusiva de 'app' para integrante Tesla Activo o Admin Activo.
-      allow get: if docId == 'app' && (esTeslaActivo() || esAdminActivo());
+      // Lectura puntual exclusiva de 'app' para integrante Tesla Activo, Admin Activo u operador de radio CECOM.
+      allow get: if docId == 'app' && (esTeslaActivo() || esAdminActivo() || puedeRadioCecom());
 
       // Alta y actualización exclusivas de Administrador Activo sobre 'app'
       // (Jefe Tesla explícitamente bloqueado).
