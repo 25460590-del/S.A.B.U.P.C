@@ -906,12 +906,12 @@ test('T32: Primer turno rechazado si autor falta en operadores_uids, si excede 3
   });
   await assertFails(b2.commit());
 
-  // Operador inválido (Socorros con radio no es Tesla ni Admin)
+  // Operador inválido (Socorros sin autorizado_radio; inversión RFC-03A: uBrigSocorrosRadio ahora es válido)
   const b3 = writeBatch(f);
   b3.set(
     doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/tSocorros'),
     turnoCecomBase('evGuardiaSinTurno', 'tSocorros', {
-      operadores_uids: ['uBrigTeslaRadio', 'uBrigSocorrosRadio'],
+      operadores_uids: ['uBrigTeslaRadio', 'uBrigSocorros'],
       operadores_claves: ['TESLA-101', 'SOC-01'],
     }),
   );
@@ -4569,6 +4569,433 @@ describe('RFC-06C: Inventario TESLA 2.0 (Tipos de control, Devolución parcial, 
           tipo: 'TipoInventado',
           actor_uid: 'uJefeTesla',
           actor_nombre: 'Jefe Tesla',
+        }),
+      ),
+    );
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Suite RFC-03A: Operadores de Radio fuera de TESLA en CECOM (16 casos: T1–T16)
+// -----------------------------------------------------------------------------
+
+async function sembrarRfc03a() {
+  await sembrarRfc02();
+  await sembrarRfc04();
+  await sembrarRfc05();
+  await sembrarRfc06();
+
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+
+    await setDoc(
+      doc(f, 'usuarios/uOpRadioSocorros'),
+      usuarioBase('uOpRadioSocorros', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Socorros',
+        ayudantia_slot: 'Socorros',
+        estatus: 'Activo',
+        autorizado_radio: true,
+        clave_radio: 'SOC-10',
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'usuarios/uOpRadioAlfa'),
+      usuarioBase('uOpRadioAlfa', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Alfa',
+        grupo_operativo: 'Alfa',
+        ayudantia: 'Ninguna',
+        ayudantia_slot: 'Ninguna',
+        estatus: 'Activo',
+        autorizado_radio: true,
+        clave_radio: 'ALFA-10',
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'usuarios/uOpRadioSocorrosInactivo'),
+      usuarioBase('uOpRadioSocorrosInactivo', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Socorros',
+        ayudantia_slot: 'Socorros',
+        estatus: 'Inactivo',
+        autorizado_radio: true,
+        clave_radio: 'SOC-99',
+      }),
+    );
+
+    await setDoc(doc(f, 'tesla_operadores_radio/uBrigTeslaRadio'), {
+      uid: 'uBrigTeslaRadio',
+      nombre_completo: 'Operador Tesla 1',
+      clave_radio: 'TESLA-101',
+      activo: true,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: ahora,
+    });
+  });
+}
+
+describe('RFC-03A: Operadores de Radio fuera de TESLA en CECOM', () => {
+  beforeEach(async () => {
+    await sembrarRfc03a();
+  });
+
+  test('R03A-T1: uOpRadioSocorros lee tesla_eventos_cecom (get y list)', async () => {
+    const f = db('uOpRadioSocorros');
+    const snapDoc = await assertSucceeds(getDoc(doc(f, 'tesla_eventos_cecom/evGuardia')));
+    assert.equal(snapDoc.data().estado, 'Abierta');
+    const snapList = await assertSucceeds(getDocs(collection(f, 'tesla_eventos_cecom')));
+    assert.ok(snapList.docs.length >= 1);
+  });
+
+  test('R03A-T2: uOpRadioSocorros intenta crear un evento en tesla_eventos_cecom falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uOpRadioSocorros'), 'tesla_eventos_cecom/evSocFail'),
+        eventoCecomBase('evSocFail', {
+          abierto_por_uid: 'uOpRadioSocorros',
+          abierto_por_nombre: 'Operador Socorros',
+        }),
+      ),
+    );
+  });
+
+  test('R03A-T3: uOpRadioSocorros intenta cerrar un evento abierto falla', async () => {
+    const f = db('uOpRadioSocorros');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+      estado: 'Cerrado',
+      entrega: entregaTurnoValida('uOpRadioSocorros', 'Operador Socorros'),
+      cerrado_por_uid: 'uOpRadioSocorros',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+      estado: 'Cerrada',
+      turno_activo_id: null,
+      respaldo_confirmado: true,
+      cerrado_por_uid: 'uOpRadioSocorros',
+      cerrado_por_nombre: 'Operador Socorros',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R03A-T4: uOpRadioSocorros abre el primer turno incluyéndose a sí mismo (batch de 2 docs)', async () => {
+    const f = db('uOpRadioSocorros');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos/turnoSoc1'),
+      turnoCecomBase('evGuardiaSinTurno', 'turnoSoc1', {
+        operadores_uids: ['uOpRadioSocorros'],
+        operadores_claves: ['SOC-10'],
+        abierto_por_uid: 'uOpRadioSocorros',
+      }),
+    );
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardiaSinTurno'), {
+      turno_activo_id: 'turnoSoc1',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+
+    const snapTurnos = await assertSucceeds(
+      getDocs(collection(f, 'tesla_eventos_cecom/evGuardiaSinTurno/turnos')),
+    );
+    assert.equal(snapTurnos.docs.length, 1);
+  });
+
+  test('R03A-T5: Relevo de turno TESLA hacia uOpRadioSocorros como operador entrante (incl. 3 operadores)', async () => {
+    const f = db('uBrigTeslaRadio');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+      estado: 'Cerrado',
+      entrega: entregaTurnoValida('uBrigTeslaRadio', 'Operador Tesla 1'),
+      cerrado_por_uid: 'uBrigTeslaRadio',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoRelevoExt1'),
+      turnoCecomBase('evGuardia', 'turnoRelevoExt1', {
+        operadores_uids: ['uOpRadioSocorros', 'uOpRadioAlfa', 'uBrigTeslaRadio2'],
+        operadores_claves: ['SOC-10', 'ALFA-10', 'TESLA-102'],
+        relevo_de: 'turnoGuardia1',
+        abierto_por_uid: 'uBrigTeslaRadio',
+      }),
+    );
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+      turno_activo_id: 'turnoRelevoExt1',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+
+    // Segundo relevo iniciado por el propio uOpRadioSocorros (valida update de turno en relevo)
+    const fSoc = db('uOpRadioSocorros');
+    const b2 = writeBatch(fSoc);
+    b2.update(doc(fSoc, 'tesla_eventos_cecom/evGuardia/turnos/turnoRelevoExt1'), {
+      estado: 'Cerrado',
+      entrega: entregaTurnoValida('uOpRadioSocorros', 'Operador Socorros'),
+      cerrado_por_uid: 'uOpRadioSocorros',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    b2.set(
+      doc(fSoc, 'tesla_eventos_cecom/evGuardia/turnos/turnoRelevoExt2'),
+      turnoCecomBase('evGuardia', 'turnoRelevoExt2', {
+        operadores_uids: ['uOpRadioSocorros'],
+        operadores_claves: ['SOC-10'],
+        relevo_de: 'turnoRelevoExt1',
+        abierto_por_uid: 'uOpRadioSocorros',
+      }),
+    );
+    b2.update(doc(fSoc, 'tesla_eventos_cecom/evGuardia'), {
+      turno_activo_id: 'turnoRelevoExt2',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b2.commit());
+  });
+
+  test('R03A-T6: uOpRadioSocorros crea un registro v2 en evento Guardia', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uOpRadioSocorros'), 'bitacora_radio_registros/regSocV2'),
+        registroRadioV2Base('regSocV2', {
+          origen: 'SOC-10',
+          registrado_por: 'Operador Socorros',
+          registrado_por_uid: 'uOpRadioSocorros',
+        }),
+      ),
+    );
+  });
+
+  test('R03A-T7: uOpRadioSocorros edita su propio registro v2 y no puede editar el de otro operador', async () => {
+    const f = db('uOpRadioSocorros');
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'bitacora_radio_registros/regSocPropio'),
+        registroRadioV2Base('regSocPropio', {
+          origen: 'SOC-10',
+          actividades: 'Texto inicial de transmisión',
+          registrado_por: 'Operador Socorros',
+          registrado_por_uid: 'uOpRadioSocorros',
+        }),
+      ),
+    );
+
+    // Edición de su propio registro -> OK
+    await assertSucceeds(
+      updateDoc(doc(f, 'bitacora_radio_registros/regSocPropio'), {
+        actividades: 'Texto corregido por el autor',
+        claves_detectadas: ['10-4'],
+        fue_editado: true,
+        actividad_original_respaldo: 'Texto inicial de transmisión',
+        editado_en: serverTimestamp(),
+        editado_por: 'Operador Socorros',
+        editado_por_uid: 'uOpRadioSocorros',
+        motivo_edicion: 'Corrección de hora reportada',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Intento de editar registro de otro operador (regV2Guardia es de uBrigTeslaRadio) -> FAIL
+    await assertFails(
+      updateDoc(doc(f, 'bitacora_radio_registros/regV2Guardia'), {
+        actividades: 'Intento editar registro ajeno',
+        claves_detectadas: [],
+        fue_editado: true,
+        actividad_original_respaldo: 'Unidad en recorrido preventivo',
+        editado_en: serverTimestamp(),
+        editado_por: 'Operador Socorros',
+        editado_por_uid: 'uOpRadioSocorros',
+        motivo_edicion: 'Intento ajeno',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R03A-T8: uOpRadioSocorros marca y atiende un seguimiento en registro v2', async () => {
+    const f = db('uOpRadioSocorros');
+    await assertSucceeds(
+      updateDoc(doc(f, 'bitacora_radio_registros/regV2Guardia'), {
+        requiere_seguimiento: true,
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'bitacora_radio_registros/regV2Guardia'), {
+        requiere_seguimiento: false,
+        atendido_en: serverTimestamp(),
+        atendido_por: 'Operador Socorros',
+        atendido_por_uid: 'uOpRadioSocorros',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R03A-T9: uOpRadioSocorros crea un canal v2 y ejecuta arrayUnion de unidades', async () => {
+    const f = db('uOpRadioSocorros');
+    await assertSucceeds(
+      setDoc(
+        doc(f, 'canales_radio/canalSocV2'),
+        canalRadioV2Base('canalSocV2', {
+          nombre_canal: 'Canal Apoyo Socorros',
+          creado_por: 'Operador Socorros',
+          creado_por_uid: 'uOpRadioSocorros',
+        }),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(f, 'canales_radio/canalSocV2'), {
+        unidades_participantes: arrayUnion('SOC-10', 'ALFA-10'),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R03A-T10: uOpRadioSocorros lee tesla_operadores_radio y no puede escribir ahí', async () => {
+    const f = db('uOpRadioSocorros');
+    const snap = await assertSucceeds(getDocs(collection(f, 'tesla_operadores_radio')));
+    assert.ok(snap.docs.length >= 1);
+
+    await assertFails(
+      setDoc(doc(f, 'tesla_operadores_radio/uOpRadioSocorros'), {
+        uid: 'uOpRadioSocorros',
+        nombre_completo: 'Auto alta ilegal',
+        clave_radio: 'SOC-10',
+        activo: true,
+        actualizado_por_uid: 'uOpRadioSocorros',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R03A-T11: uOpRadioSocorros lee tesla_config/app y catalogo_claves', async () => {
+    const f = db('uOpRadioSocorros');
+    const cfg = await assertSucceeds(getDoc(doc(f, 'tesla_config/app')));
+    assert.ok(cfg.exists());
+
+    const clave = await assertSucceeds(getDoc(doc(f, 'catalogo_claves/clave_70')));
+    assert.ok(clave.exists());
+    const clavesList = await assertSucceeds(getDocs(collection(f, 'catalogo_claves')));
+    assert.ok(clavesList.docs.length >= 1);
+  });
+
+  test('R03A-T12: uOpRadioSocorros NO puede leer unidades, hitos, triage_registros, tesla_activos ni tesla_prestamos, ni crear triage_registros', async () => {
+    const f = db('uOpRadioSocorros');
+    await assertFails(getDoc(doc(f, 'tesla_eventos_cecom/evGuardia/unidades/uBase1')));
+    await assertFails(getDocs(collection(f, 'tesla_eventos_cecom/evGuardia/unidades')));
+    await assertFails(getDoc(doc(f, 'tesla_eventos_cecom/evGuardia/hitos/hBase1')));
+    await assertFails(getDocs(collection(f, 'tesla_eventos_cecom/evGuardia/hitos')));
+    await assertFails(getDoc(doc(f, 'triage_registros/triGuardia1')));
+    await assertFails(getDocs(collection(f, 'triage_registros')));
+    await assertFails(
+      setDoc(
+        doc(f, 'triage_registros/triSocFail'),
+        triageOperativoBase('evGuardia', 'triSocFail', {
+          creado_por: 'Operador Socorros',
+          creado_por_uid: 'uOpRadioSocorros',
+          actualizado_por_uid: 'uOpRadioSocorros',
+        }),
+      ),
+    );
+    await assertFails(getDoc(doc(f, 'tesla_activos/actDisp1')));
+    await assertFails(getDocs(collection(f, 'tesla_activos')));
+    await assertFails(getDoc(doc(f, 'tesla_prestamos/prestAct1')));
+    await assertFails(getDocs(collection(f, 'tesla_prestamos')));
+  });
+
+  test('R03A-T13: uBrigSocorros (sin autorizado_radio) NO puede leer tesla_eventos_cecom ni crear registro v2', async () => {
+    const f = db('uBrigSocorros');
+    await assertFails(getDoc(doc(f, 'tesla_eventos_cecom/evGuardia')));
+    await assertFails(getDocs(collection(f, 'tesla_eventos_cecom')));
+    await assertFails(
+      setDoc(
+        doc(f, 'bitacora_radio_registros/regBrigSocFail'),
+        registroRadioV2Base('regBrigSocFail', {
+          registrado_por: 'Brigadista Socorros',
+          registrado_por_uid: 'uBrigSocorros',
+        }),
+      ),
+    );
+  });
+
+  test('R03A-T14: uOpRadioSocorrosInactivo NO puede leer eventos ni ser operador entrante en un relevo', async () => {
+    await assertFails(getDoc(doc(db('uOpRadioSocorrosInactivo'), 'tesla_eventos_cecom/evGuardia')));
+
+    const f = db('uBrigTeslaRadio');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoGuardia1'), {
+      estado: 'Cerrado',
+      entrega: entregaTurnoValida('uBrigTeslaRadio', 'Operador Tesla 1'),
+      cerrado_por_uid: 'uBrigTeslaRadio',
+      cerrado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_eventos_cecom/evGuardia/turnos/turnoInactFail'),
+      turnoCecomBase('evGuardia', 'turnoInactFail', {
+        operadores_uids: ['uOpRadioSocorrosInactivo'],
+        operadores_claves: ['SOC-99'],
+        relevo_de: 'turnoGuardia1',
+        abierto_por_uid: 'uBrigTeslaRadio',
+      }),
+    );
+    b.update(doc(f, 'tesla_eventos_cecom/evGuardia'), {
+      turno_activo_id: 'turnoInactFail',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R03A-T15: uOpRadioSocorros lee un operativo activo en operativos', async () => {
+    const f = db('uOpRadioSocorros');
+    const snap = await assertSucceeds(getDoc(doc(f, 'operativos/opActivo')));
+    assert.equal(snap.data().estatus, 'Activo');
+    const lista = await assertSucceeds(
+      getDocs(query(collection(f, 'operativos'), where('estatus', '==', 'Activo'))),
+    );
+    assert.ok(lista.docs.length >= 1);
+  });
+
+  test('R03A-T16: Admin da de alta a uOpRadioSocorros en tesla_operadores_radio (activo=true), Jefe Tesla falla y uOpRadioAlfa crea registro v2', async () => {
+    // Jefe Tesla intenta dar de alta a uOpRadioSocorros -> FAIL (fuera de TESLA)
+    await assertFails(
+      setDoc(doc(db('uJefeTesla'), 'tesla_operadores_radio/uOpRadioSocorros'), {
+        uid: 'uOpRadioSocorros',
+        nombre_completo: 'Operador Socorros',
+        clave_radio: 'SOC-10',
+        activo: true,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // Admin da de alta a uOpRadioSocorros con activo=true -> OK
+    await assertSucceeds(
+      setDoc(doc(db('uAdminCap'), 'tesla_operadores_radio/uOpRadioSocorros'), {
+        uid: 'uOpRadioSocorros',
+        nombre_completo: 'Operador Socorros',
+        clave_radio: 'SOC-10',
+        activo: true,
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+
+    // uOpRadioAlfa (etapa Alfa con autorizado_radio: true) crea registro v2 -> OK
+    await assertSucceeds(
+      setDoc(
+        doc(db('uOpRadioAlfa'), 'bitacora_radio_registros/regAlfaV2'),
+        registroRadioV2Base('regAlfaV2', {
+          origen: 'ALFA-10',
+          registrado_por: 'Operador Alfa',
+          registrado_por_uid: 'uOpRadioAlfa',
         }),
       ),
     );
