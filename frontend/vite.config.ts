@@ -38,6 +38,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2}'],
+        globIgnores: ['**/reparar.html', '**/reparar.js', '**/reparar.css'],
+        navigateFallbackDenylist: [/^\/reparar\.html/, /^\/reparar\.js/, /^\/reparar\.css/],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       },
     }),

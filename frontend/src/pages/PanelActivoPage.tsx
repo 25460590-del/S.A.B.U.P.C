@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Database,
+  ExternalLink,
   FolderArchive,
   HeartPulse,
   History,
@@ -25,6 +26,7 @@ import {
   Sun,
   UserCheck,
   Users,
+  Wrench,
   X,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
@@ -34,6 +36,7 @@ import { CatalogosAuditoriaTab } from '../components/CatalogosAuditoriaTab'
 import { GestionTeslaPanel } from '../components/GestionTeslaPanel'
 import { IncidenciasPersonalPanel } from '../components/IncidenciasPersonalPanel'
 import { MiMaterialPanel } from '../components/MiMaterialPanel'
+import { RepararAppModal } from '../components/RepararAppModal'
 import { ResguardoGlobalPanel } from '../components/ResguardoGlobalPanel'
 import { TIPOS_SANGRE } from '../constants/catalogos'
 import { useTema } from '../context/TemaContext'
@@ -46,6 +49,7 @@ import {
   etiquetaAyudantia,
   puedeUsarRadio,
 } from '../lib/permisos'
+import { puedeVerEntradaRadio } from '../lib/radioVisibilidad'
 import {
   actualizarFichaEmergenciaPropia,
   actualizarTelefonoPropio,
@@ -60,7 +64,7 @@ import { BrigadistaDashboardPage } from './BrigadistaDashboardPage'
 import { CredencialDigitalPage } from './CredencialDigitalPage'
 import { HistorialDualPage } from './HistorialDualPage'
 import { OperativosPanelPage } from './OperativosPanelPage'
-import { RadioConsolePage } from './RadioConsolePage'
+import { RadioTrasladadaPage } from './RadioTrasladadaPage'
 
 interface PanelActivoPageProps {
   perfil: Usuario
@@ -102,7 +106,7 @@ const TITULOS_DESTINO: Record<DestinoNavegacion, string> = {
   'mi-historial': 'Mi Historial',
   operativos: 'Mando Operativo',
   resguardo: 'Resguardo Global de Material',
-  radio: 'Consola de Radio',
+  radio: 'Radio · S.T.B.U.P.C.',
   personal: 'Personal',
   tesla: 'Claves TESLA',
   incidencias: 'Incidencias',
@@ -579,6 +583,7 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
   const soyJefeAyudantia = Boolean(ayJefe)
   const soyTesla = esEncargadoTesla(perfil)
   const puedoRadio = puedeUsarRadio(perfil)
+  const puedeVerRadio = puedeVerEntradaRadio(perfil)
   const tengoGruposACargo = (perfil.grupos_a_cargo?.length ?? 0) > 0
   const puedoPersonal = soyAdmin || soyJefeAyudantia || (soyEncargado && tengoGruposACargo)
 
@@ -601,11 +606,12 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
   )
   const [credencialClave, setCredencialClave] = useState(0)
   const [drawerAbierto, setDrawerAbierto] = useState(false)
+  const [modalRepararAbierto, setModalRepararAbierto] = useState(false)
   const [enLinea, setEnLinea] = useState(() => navigator.onLine)
   const [fotoPropia, setFotoPropia] = useState<FotoPerfil | null>(null)
   const [gruposAbiertos, setGruposAbiertos] = useState<Record<GrupoId, boolean>>({
     mi_espacio: true,
-    operacion: soyEncargado || puedoRadio,
+    operacion: soyEncargado || puedeVerRadio,
     gestion: soyAdmin || soyJefeAyudantia || soyTesla || tengoGruposACargo,
   })
 
@@ -650,11 +656,11 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
       { id: 'resguardo', etiqueta: 'Resguardo Global', icono: <Package size={17} strokeWidth={2} /> },
     )
   }
-  if (puedoRadio) {
+  if (puedeVerRadio) {
     itemsOperacion.push({
       id: 'radio',
-      etiqueta: 'Consola de Radio',
-      icono: <Radio size={17} strokeWidth={2} />,
+      etiqueta: 'Radio · S.T.B.U.P.C.',
+      icono: <ExternalLink size={17} strokeWidth={2} />,
     })
   }
   if (itemsOperacion.length > 0) {
@@ -831,16 +837,24 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
             <span>Salir</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setDrawerAbierto(false)
+            setModalRepararAbierto(true)
+          }}
+          className="inline-flex min-h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold text-white/75 transition-colors hover:bg-white/10 hover:text-white dark:text-noche-tinta-suave dark:hover:bg-noche-tarjeta"
+        >
+          <Wrench size={13} strokeWidth={2} aria-hidden="true" />
+          <span>Reparar app</span>
+        </button>
       </div>
     )
   }
 
   return (
-    <div
-      className={`flex flex-col overflow-x-hidden bg-fondo lg:flex-row dark:bg-noche ${
-        destino === 'radio' ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
-      }`}
-    >
+    <div className="flex min-h-[100dvh] flex-col overflow-x-hidden bg-fondo lg:flex-row dark:bg-noche">
       {/* Barra lateral fija en escritorio (lg+) con menús desplegables */}
       <aside className="sticky top-0 hidden h-[100dvh] w-64 shrink-0 flex-col justify-between gap-4 bg-udec-oscuro p-4 text-white lg:flex dark:border-r dark:border-noche-borde dark:bg-noche-sidebar">
         <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -901,11 +915,7 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
       )}
 
       {/* Contenedor principal */}
-      <div
-        className={`flex min-w-0 flex-1 flex-col pb-18 lg:pb-0 ${
-          destino === 'radio' ? 'min-h-0 overflow-hidden' : ''
-        }`}
-      >
+      <div className="flex min-w-0 flex-1 flex-col pb-18 lg:pb-0">
         {/* Indicador de conexión silencioso (solo visible offline, sincronizando o alertas) */}
         <BarraEstado />
 
@@ -954,13 +964,7 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
           </div>
         </header>
 
-        <main
-          className={`flex min-w-0 flex-1 flex-col gap-5 ${
-            destino === 'radio'
-              ? 'min-h-0 overflow-hidden p-2.5 sm:p-4 lg:p-5'
-              : 'p-4 lg:p-6'
-          }`}
-        >
+        <main className="flex min-w-0 flex-1 flex-col gap-5 p-4 lg:p-6">
           {destino === 'credencial' && (
             <CredencialDigitalPage
               key={`cred-${credencialCaraInicial}-${credencialClave}`}
@@ -982,7 +986,14 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
             <ResguardoGlobalPanel encargado={perfil} />
           )}
 
-          {destino === 'radio' && puedoRadio && <RadioConsolePage usuario={perfil} />}
+          {destino === 'radio' && puedeVerRadio && (
+            <RadioTrasladadaPage
+              perfil={perfil}
+              alVerBitacorasHistoricas={
+                soyEncargado ? () => seleccionarDestino('archivo') : undefined
+              }
+            />
+          )}
 
           {destino === 'personal' && puedoPersonal && (
             <AdminConsolePage key="personal" admin={perfil} embebido pestanaInicial="directorio" />
@@ -1122,19 +1133,6 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
             <Megaphone size={19} strokeWidth={2} />
             <span>Mando</span>
           </button>
-        ) : puedoRadio ? (
-          <button
-            type="button"
-            onClick={() => seleccionarDestino('radio')}
-            className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-              destino === 'radio'
-                ? 'text-udec dark:text-activo-claro'
-                : 'text-tinta-suave dark:text-noche-tinta-suave'
-            }`}
-          >
-            <Radio size={19} strokeWidth={2} />
-            <span>Radio</span>
-          </button>
         ) : (
           <button
             type="button"
@@ -1150,33 +1148,18 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
           </button>
         )}
 
-        {soyEncargado && puedoRadio ? (
-          <button
-            type="button"
-            onClick={() => seleccionarDestino('radio')}
-            className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-              destino === 'radio'
-                ? 'text-udec dark:text-activo-claro'
-                : 'text-tinta-suave dark:text-noche-tinta-suave'
-            }`}
-          >
-            <Radio size={19} strokeWidth={2} />
-            <span>Radio</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => seleccionarDestino('credencial')}
-            className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-              destino === 'credencial'
-                ? 'text-udec dark:text-activo-claro'
-                : 'text-tinta-suave dark:text-noche-tinta-suave'
-            }`}
-          >
-            <IdCard size={19} strokeWidth={2} />
-            <span>Credencial</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => seleccionarDestino('credencial')}
+          className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
+            destino === 'credencial'
+              ? 'text-udec dark:text-activo-claro'
+              : 'text-tinta-suave dark:text-noche-tinta-suave'
+          }`}
+        >
+          <IdCard size={19} strokeWidth={2} />
+          <span>Credencial</span>
+        </button>
 
         <button
           type="button"
@@ -1191,6 +1174,10 @@ export function PanelActivoPage({ perfil }: PanelActivoPageProps) {
           <span>Menú</span>
         </button>
       </nav>
+      <RepararAppModal
+        abierto={modalRepararAbierto}
+        alCerrar={() => setModalRepararAbierto(false)}
+      />
     </div>
   )
 }
