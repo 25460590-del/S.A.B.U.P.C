@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es-MX">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#2E5A27" />
+    <link rel="icon" type="image/png" href="/logo-bupc.png" />
+    <link rel="stylesheet" href="/reparar.css" />
+    <title>Reparar S.A.B.U.P.C — Limpieza de caché local</title>
+  </head>
+  <body>
+    <main class="contenedor">
+      <section class="tarjeta" aria-labelledby="titulo-reparar">
+        <header class="cabecera">
+          <img src="/logo-bupc.png" alt="Logo BUPC UdeC" class="logo" width="48" height="48" />
+          <div>
+            <p class="eyebrow">Brigada Universitaria de Protección Civil · UdeC</p>
+            <h1 id="titulo-reparar" class="titulo">Reparar S.A.B.U.P.C.</h1>
+          </div>
+        </header>
+
+        <p class="descripcion">
+          Esta página independiente limpia el Service Worker, los archivos en caché del navegador y
+          la caché local de Firestore si la aplicación no carga correctamente tras una
+          actualización. Tus datos guardados en la nube no se borran.
+        </p>
+
+        <div class="acciones">
+          <button id="btn-reparar" type="button" class="boton boton-primario">
+            Limpiar caché y reparar app
+          </button>
+          <a id="link-volver" href="/" class="boton boton-secundario">
+            Volver a S.A.B.U.P.C.
+          </a>
+        </div>
+
+        <section class="panel-estado" aria-live="polite">
+          <h2 class="subtitulo">Progreso de reparación</h2>
+          <ul id="lista-progreso" class="lista-progreso">
+            <li class="paso-pendiente">Listo para iniciar la limpieza local.</li>
+          </ul>
+          <p id="resumen-estado" class="resumen"></p>
+        </section>
+      </section>
+    </main>
+
+    <script src="/reparar.js" defer></script>
+  </body>
+</html>

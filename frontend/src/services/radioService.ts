@@ -1,6 +1,4 @@
 import {
-  arrayRemove,
-  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -10,11 +8,8 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
-  setDoc,
   startAfter,
-  updateDoc,
   where,
   writeBatch,
   type FirestoreError,
@@ -24,9 +19,8 @@ import {
 } from 'firebase/firestore'
 import * as XLSX from 'xlsx'
 import { SEMILLA_REBACE_V2 } from '../constants/rebaceSeed'
-import { despacharEscrituraOffline, estaEnLinea } from '../lib/colaOffline'
+import { estaEnLinea } from '../lib/colaOffline'
 import { db } from '../lib/firebase'
-import { esEncargado } from '../lib/permisos'
 import { sanitizarFilaExportacion } from '../lib/sanitizarExportacion'
 import type {
   CanalRadio,
@@ -46,73 +40,7 @@ const DOC_VERSION_CLAVES = 'claves_version'
 const STORAGE_KEY_REBACE_VERSION = 'sabupc_rebace_version_v1'
 let cacheClavesSesion: ClaveRebace[] | null = null
 
-function horaActualHHMMSS(): string {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
-// ── Canales de radio por operativo ───────────────────────────────────────────
-
-export interface DatosNuevoCanal {
-  operativo_id: string
-  nombre_canal: string
-  frecuencia_etiqueta: string
-  unidades_participantes: string[]
-}
-
-export async function crearCanalRadio(actor: Usuario, datos: DatosNuevoCanal): Promise<string> {
-  const nuevo = doc(canalesRef)
-  const lote = writeBatch(db)
-  lote.set(nuevo, {
-    id: nuevo.id,
-    operativo_id: datos.operativo_id,
-    nombre_canal: datos.nombre_canal.trim(),
-    frecuencia_etiqueta: datos.frecuencia_etiqueta.trim(),
-    unidades_participantes: datos.unidades_participantes.map((u) => u.trim()).filter(Boolean),
-    creado_por: nombreCompleto(actor),
-    creado_por_uid: actor.uid,
-    creado_en: serverTimestamp(),
-    actualizado_en: serverTimestamp(),
-  })
-  if (esEncargado(actor)) {
-    lote.set(doc(auditoriaRef), {
-      tipo: 'CREACION_CANAL_RADIO',
-      actor_uid: actor.uid,
-      actor_nombre: nombreCompleto(actor),
-      objetivo_uid: nuevo.id,
-      objetivo_nombre: datos.nombre_canal.trim(),
-      detalle: `Canal creado para operativo ${datos.operativo_id}`,
-      creado_en: serverTimestamp(),
-    })
-  }
-  await lote.commit()
-  return nuevo.id
-}
-
-export async function agregarUnidadCanal(canalId: string, unidad: string): Promise<void> {
-  const limpia = unidad.trim().slice(0, 40)
-  if (!limpia) return
-  await despacharEscrituraOffline(
-    updateDoc(doc(canalesRef, canalId), {
-      unidades_participantes: arrayUnion(limpia),
-      actualizado_en: serverTimestamp(),
-    }),
-    `Agregar unidad "${limpia}" al canal de radio`,
-  )
-}
-
-export async function quitarUnidadCanal(canalId: string, unidad: string): Promise<void> {
-  const limpia = unidad.trim()
-  if (!limpia) return
-  await despacharEscrituraOffline(
-    updateDoc(doc(canalesRef, canalId), {
-      unidades_participantes: arrayRemove(limpia),
-      actualizado_en: serverTimestamp(),
-    }),
-    `Quitar unidad "${limpia}" del canal de radio`,
-  )
-}
+// ── Canales y registros de radio (consulta histórica solo lectura) ───────────
 
 export function escucharCanalesOperativo(
   operativoId: string,
@@ -130,60 +58,7 @@ export function escucharCanalesOperativo(
   )
 }
 
-// ── Registros cronológicos inmutables ────────────────────────────────────────
-
-export interface DatosMensajeRadio {
-  canal_id: string
-  operativo_id: string
-  origen: string
-  destinos: string[]
-  actividades: string
-  /** ID determinista por borrador para garantizar idempotencia ante doble toque o reintentos. */
-  id_determinista?: string
-}
-
-export function generarIdBorradorRadio(): string {
-  return doc(registrosRef).id
-}
-
-/**
- * Captura rápida con sello `hora_original` (`HH:MM:SS`) inmutable, ID determinista y soporte offline-first.
- */
-export async function registrarMensajeRadio(
-  actor: Usuario,
-  datos: DatosMensajeRadio,
-): Promise<string> {
-  const origen = datos.origen.trim()
-  const destinos = datos.destinos.map((d) => d.trim()).filter(Boolean)
-  const actividades = datos.actividades.trim()
-  if (!origen) throw new Error('Indica la unidad de ORIGEN.')
-  if (destinos.length === 0) throw new Error('Selecciona al menos una unidad de DESTINO.')
-  if (!actividades) throw new Error('Escribe el mensaje o clave en Actividades.')
-
-  const idSeguro = datos.id_determinista?.trim()
-  const nuevo = idSeguro ? doc(registrosRef, idSeguro) : doc(registrosRef)
-  await despacharEscrituraOffline(
-    setDoc(nuevo, {
-      id: nuevo.id,
-      canal_id: datos.canal_id,
-      operativo_id: datos.operativo_id,
-      hora_original: horaActualHHMMSS(),
-      origen,
-      destinos,
-      actividades,
-      registrado_por: nombreCompleto(actor),
-      registrado_por_uid: actor.uid,
-      fue_editado: false,
-      actividad_original_respaldo: null,
-      editado_en: null,
-      editado_por: null,
-      creado_en: serverTimestamp(),
-      actualizado_en: serverTimestamp(),
-    }),
-    `Transmisión de radio (${origen} → ${destinos.join(', ')})`,
-  )
-  return nuevo.id
-}
+// ── Registros cronológicos históricos ────────────────────────────────────────
 
 export const LIMITE_REGISTROS_RADIO = 80
 
@@ -254,55 +129,6 @@ export async function obtenerRegistrosCanalAnteriores(
     registros,
     hayMas: snap.docs.length === limite,
   }
-}
-
-/**
- * Edita únicamente `actividades` dentro de `runTransaction`, preservando `hora_original`
- * intacta, respaldando el texto anterior en `actividad_original_respaldo` y registrando auditoría.
- */
-export async function editarRegistroBitacoraRadio(
-  actor: Usuario,
-  registroId: string,
-  nuevaActividad: string,
-): Promise<void> {
-  if (!estaEnLinea()) {
-    throw new Error(
-      'Sin conexión: editar un registro previo de la bitácora de radio requiere conexión a internet para resguardar el historial en el servidor.',
-    )
-  }
-  const textoNuevo = nuevaActividad.trim()
-  if (!textoNuevo) throw new Error('El texto de actividades no puede estar vacío.')
-
-  const regDoc = doc(registrosRef, registroId)
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(regDoc)
-    if (!snap.exists()) throw new Error('No se encontró el registro de bitácora.')
-    const actual = snap.data() as RegistroBitacoraRadio
-
-    // Si ya había un respaldo original previo, lo conservamos; si es la primera edición, respaldamos el original.
-    const respaldo = actual.actividad_original_respaldo ?? actual.actividades
-
-    tx.update(regDoc, {
-      actividades: textoNuevo,
-      fue_editado: true,
-      actividad_original_respaldo: respaldo,
-      editado_en: serverTimestamp(),
-      editado_por: nombreCompleto(actor),
-      actualizado_en: serverTimestamp(),
-    })
-
-    if (esEncargado(actor)) {
-      tx.set(doc(auditoriaRef), {
-        tipo: 'EDICION_BITACORA_RADIO',
-        actor_uid: actor.uid,
-        actor_nombre: nombreCompleto(actor),
-        objetivo_uid: actual.id,
-        objetivo_nombre: `${actual.hora_original} · ${actual.origen}`,
-        detalle: `Anterior: "${actual.actividades}" → Nuevo: "${textoNuevo}"`,
-        creado_en: serverTimestamp(),
-      })
-    }
-  })
 }
 
 // ── Exportación local CSV (SheetJS / xlsx — funciona 100% offline) ───────────

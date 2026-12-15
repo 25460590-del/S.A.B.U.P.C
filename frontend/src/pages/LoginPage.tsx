@@ -234,7 +234,13 @@ export function LoginPage({ correoInicial = '', alIrARegistro }: LoginPageProps)
           </div>
         </article>
 
-        <footer className="pb-2 text-center">
+        <footer className="flex flex-col items-center gap-2 pb-2 text-center">
+          <a
+            href="/reparar.html"
+            className="text-xs font-semibold text-udec underline-offset-2 hover:underline dark:text-activo-claro"
+          >
+            ¿Problemas para cargar la app? Reparar app
+          </a>
           <p className="text-xs font-semibold text-tinta-suave dark:text-noche-tinta-suave">
             Control Operativo y Radiocomunicación · BUPC UdeC
           </p>

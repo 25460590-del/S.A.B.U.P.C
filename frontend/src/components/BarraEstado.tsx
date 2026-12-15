@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react'
+import { AlertTriangle, RefreshCw, ShieldAlert, WifiOff, Wrench, X } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   descartarRechazoOffline,
@@ -11,6 +11,7 @@ import {
   posponerActualizacionPwa,
   suscribirEstadoPwa,
 } from '../lib/pwaBeta'
+import { RepararAppModal } from './RepararAppModal'
 
 interface BarraEstadoProps {
   /** Reservado por retrocompatibilidad; no se muestra en estado estable. */
@@ -31,6 +32,7 @@ export function BarraEstado({
   sincronizando = false,
 }: BarraEstadoProps) {
   const [enLinea, setEnLinea] = useState(() => navigator.onLine)
+  const [modalRepararAbierto, setModalRepararAbierto] = useState(false)
   const colaOffline = useSyncExternalStore(
     suscribirColaOffline,
     obtenerEstadoColaOffline,
@@ -92,7 +94,7 @@ export function BarraEstado({
       </div>
     ) : null
 
-  if (!barraPrincipal && !hayRechazos && !hayActualizacion) {
+  if (!barraPrincipal && !hayRechazos && !hayActualizacion && !modalRepararAbierto) {
     return null
   }
 
@@ -101,7 +103,7 @@ export function BarraEstado({
       {hayActualizacion && (
         <div
           role="status"
-          className="flex w-full items-center justify-center gap-2 border-b border-udec/30 bg-udec-oscuro px-3 py-1.5 text-xs font-semibold text-white dark:border-noche-borde dark:bg-noche-sidebar"
+          className="flex w-full flex-wrap items-center justify-center gap-2 border-b border-udec/30 bg-udec-oscuro px-3 py-1.5 text-xs font-semibold text-white dark:border-noche-borde dark:bg-noche-sidebar"
         >
           <button
             type="button"
@@ -120,6 +122,14 @@ export function BarraEstado({
                 ? 'Actualizando aplicación...'
                 : 'Nueva versión disponible · Tocar para actualizar'}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setModalRepararAbierto(true)}
+            className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+          >
+            <Wrench size={12} strokeWidth={2} aria-hidden="true" />
+            <span>Reparar app</span>
           </button>
           <button
             type="button"
@@ -143,18 +153,32 @@ export function BarraEstado({
                 <AlertTriangle size={15} strokeWidth={2} className="mt-0.5 shrink-0" />
                 <span className="font-semibold">{r.detalle}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => descartarRechazoOffline(r.id)}
-                aria-label="Cerrar alerta de sincronización"
-                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
-              >
-                <X size={14} strokeWidth={2} />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setModalRepararAbierto(true)}
+                  className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-bold underline-offset-2 hover:bg-black/10 hover:underline"
+                >
+                  <Wrench size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>Reparar app</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => descartarRechazoOffline(r.id)}
+                  aria-label="Cerrar alerta de sincronización"
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+                >
+                  <X size={14} strokeWidth={2} />
+                </button>
+              </div>
             </div>
           ))}
         </div>
       )}
+      <RepararAppModal
+        abierto={modalRepararAbierto}
+        alCerrar={() => setModalRepararAbierto(false)}
+      />
     </div>
   )
 }
