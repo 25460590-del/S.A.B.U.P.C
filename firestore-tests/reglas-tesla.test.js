@@ -5001,3 +5001,985 @@ describe('RFC-03A: Operadores de Radio fuera de TESLA en CECOM', () => {
     );
   });
 });
+
+// -----------------------------------------------------------------------------
+// Suite RFC-06B · Puente Candado Duro TESLA (24 casos: R06B-01 – R06B-24)
+// -----------------------------------------------------------------------------
+
+function asistenciaCandadoBase(id, extra = {}) {
+  const ahora = Timestamp.now();
+  return {
+    id,
+    operativo_id: 'opActivo',
+    operativo_nombre: 'Operativo opActivo',
+    usuario_uid: 'uBrigSocorros',
+    usuario_nombre: 'Integrante Prueba',
+    usuario_cuenta: '20201234',
+    grupo_operativo: 'Ninguno',
+    ayudantia_slot: 'Socorros',
+    rol_en_turno: 'Atención',
+    estado_operativo: 'En servicio',
+    signos_vitales: {
+      spo2: 98,
+      fc: 72,
+      fr: 16,
+      ta: '120/80',
+      temp: 36.5,
+      tomado_en: null,
+      tomado_por: null,
+    },
+    metodo_entrada: 'Manual',
+    hora_entrada: ahora,
+    hora_salida: null,
+    horas_totales: null,
+    salida_cerrada_manual: false,
+    equipos_bupc_pendientes: 0,
+    registrado_por_uid: 'uJefeSocorros',
+    creado_en: ahora,
+    actualizado_en: ahora,
+    ...extra,
+  };
+}
+
+function equipoTurnoTeslaBase(id, extra = {}) {
+  const ahora = Timestamp.now();
+  return {
+    id,
+    asistencia_id: 'asisSocAbierta',
+    operativo_id: 'opActivo',
+    operativo_nombre: 'Operativo opActivo',
+    usuario_uid: 'uBrigSocorros',
+    usuario_nombre: 'Integrante Prueba',
+    nombre_articulo: 'Radio Portátil VHF',
+    codigo_inventario: 'TES-RAD001',
+    origen_material: 'BUPC_Asignado',
+    estado_reporte: 'OK',
+    falla_reportada: '',
+    devuelto: false,
+    devuelto_en: null,
+    devuelto_por_uid: null,
+    acta_incidencia: null,
+    cantidad: 1,
+    ayudantia_slot: 'Socorros',
+    origen_sistema: 'TESLA',
+    activo_tesla_id: 'actRad001',
+    prestamo_tesla_id: 'prestCandado1',
+    creado_por_uid: 'uBrigTesla',
+    creado_por_nombre: 'Brigadista Tesla',
+    creado_en: ahora,
+    actualizado_en: ahora,
+    ...extra,
+  };
+}
+
+async function sembrarRfc06b() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+
+    // Presencia y asistencia abierta de uBrigSocorros en opActivo
+    await setDoc(doc(f, 'operativos/opActivo/presentes/uBrigSocorros'), {
+      uid: 'uBrigSocorros',
+      asistencia_id: 'asisSocAbierta',
+      ayudantia_slot: 'Socorros',
+      creado_en: ahora,
+    });
+    await setDoc(
+      doc(f, 'asistencias_personal/asisSocAbierta'),
+      asistenciaCandadoBase('asisSocAbierta'),
+    );
+
+    // Asistencia cerrada (hora_salida != null) en opActivo
+    await setDoc(
+      doc(f, 'asistencias_personal/asisSocCerrada'),
+      asistenciaCandadoBase('asisSocCerrada', {
+        estado_operativo: 'Retirado',
+        hora_salida: ahora,
+        horas_totales: 3,
+      }),
+    );
+
+    // Asistencia abierta en opFinalizado con 1 equipo TESLA y 1 equipo no-TESLA pendientes
+    await setDoc(
+      doc(f, 'asistencias_personal/asisSocFinalizado'),
+      asistenciaCandadoBase('asisSocFinalizado', {
+        operativo_id: 'opFinalizado',
+        operativo_nombre: 'Operativo opFinalizado',
+        equipos_bupc_pendientes: 2,
+      }),
+    );
+    await setDoc(
+      doc(f, 'equipos_turno/eqTeslaFin'),
+      equipoTurnoTeslaBase('eqTeslaFin', {
+        asistencia_id: 'asisSocFinalizado',
+        operativo_id: 'opFinalizado',
+        operativo_nombre: 'Operativo opFinalizado',
+        activo_tesla_id: 'actRadFin',
+        prestamo_tesla_id: 'prestFin1',
+      }),
+    );
+    const eqNoTeslaFin = equipoTurnoTeslaBase('eqNoTeslaFin', {
+      asistencia_id: 'asisSocFinalizado',
+      operativo_id: 'opFinalizado',
+      operativo_nombre: 'Operativo opFinalizado',
+      nombre_articulo: 'Botiquín Socorros',
+      codigo_inventario: 'SOC-BOT-01',
+      creado_por_uid: 'uJefeSocorros',
+      creado_por_nombre: 'Jefe Socorros',
+    });
+    delete eqNoTeslaFin.origen_sistema;
+    delete eqNoTeslaFin.activo_tesla_id;
+    delete eqNoTeslaFin.prestamo_tesla_id;
+    await setDoc(doc(f, 'equipos_turno/eqNoTeslaFin'), eqNoTeslaFin);
+
+    // Activos TESLA disponibles para pruebas de candado
+    await setDoc(
+      doc(f, 'tesla_activos/actRad001'),
+      activoTeslaBase('actRad001', {
+        codigo: 'TES-RAD001',
+        en_estacion_radios: true,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, 'tesla_activos/actRad002'),
+      activoTeslaBase('actRad002', {
+        codigo: 'TES-RAD002',
+        en_estacion_radios: true,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+  });
+}
+
+async function sembrarPrestamoCandadoActivo({
+  prestamoId = 'prestCandado1',
+  activoId = 'actRad001',
+  activoCodigo = 'TES-RAD001',
+  equipoTurnoId = 'eqCandado1',
+  pendientes = 1,
+} = {}) {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(
+      doc(f, `tesla_activos/${activoId}`),
+      activoTeslaBase(activoId, {
+        codigo: activoCodigo,
+        en_estacion_radios: true,
+        estado: 'Prestado',
+        cantidad_disponible: 0,
+        prestamo_vigente: {
+          prestamo_id: prestamoId,
+          libro: 'OPERATIVO_CANDADO',
+          responsable_tipo: 'BUPC',
+          responsable_uid: 'uBrigSocorros',
+          responsable_nombre: 'Integrante Prueba',
+          operativo_id: 'opActivo',
+          fecha_salida_local: '2026-12-08 08:30',
+        },
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, `tesla_prestamos/${prestamoId}`),
+      prestamoTeslaBase(prestamoId, activoId, {
+        activo_codigo: activoCodigo,
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocAbierta',
+        equipo_turno_id: equipoTurnoId,
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        fecha_salida: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+    await setDoc(
+      doc(f, `equipos_turno/${equipoTurnoId}`),
+      equipoTurnoTeslaBase(equipoTurnoId, {
+        codigo_inventario: activoCodigo,
+        activo_tesla_id: activoId,
+        prestamo_tesla_id: prestamoId,
+      }),
+    );
+    await updateDoc(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: pendientes,
+      actualizado_en: ahora,
+    });
+  });
+}
+
+describe('RFC-06B · Puente Candado Duro TESLA', () => {
+  beforeEach(async () => {
+    await sembrarRfc06b();
+  });
+
+  // --- Presencia y privacidad (3) ---
+
+  test('R06B-01: uBrigTesla lee operativos/opActivo/presentes/uBrigSocorros (get)', async () => {
+    const snap = await assertSucceeds(
+      getDoc(doc(db('uBrigTesla'), 'operativos/opActivo/presentes/uBrigSocorros')),
+    );
+    assert.equal(snap.data().asistencia_id, 'asisSocAbierta');
+  });
+
+  test('R06B-02: uBrigTesla intenta list sobre operativos/opActivo/presentes falla', async () => {
+    await assertFails(
+      getDocs(collection(db('uBrigTesla'), 'operativos/opActivo/presentes')),
+    );
+  });
+
+  test('R06B-03: uBrigTesla intenta leer asistencias_personal de uBrigSocorros (signos_vitales) falla', async () => {
+    await assertFails(
+      getDoc(doc(db('uBrigTesla'), 'asistencias_personal/asisSocAbierta')),
+    );
+  });
+
+  // --- Salida con Candado Duro (7) ---
+
+  test('R06B-04: uBrigTesla presta radio TESLA a uBrigSocorros en batch de 5 docs con OPERATIVO_CANDADO', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+
+    b.set(
+      doc(f, 'tesla_prestamos/prestCandado1'),
+      prestamoTeslaBase('prestCandado1', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocAbierta',
+        equipo_turno_id: 'eqCandado1',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+      }),
+    );
+    b.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestCandado1',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'tesla_movimientos_activo/movCandado1'),
+      movimientoActivoBase('movCandado1', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        tipo: 'Salida',
+        prestamo_id: 'prestCandado1',
+        operativo_id: 'opActivo',
+        evento_id: null,
+        detalle: 'Salida con candado duro a uBrigSocorros',
+      }),
+    );
+    b.set(
+      doc(f, 'equipos_turno/eqCandado1'),
+      equipoTurnoTeslaBase('eqCandado1', {
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    b.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06B-05: Préstamo con asistencia_id != null sin crear su equipos_turno falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+
+    b.set(
+      doc(f, 'tesla_prestamos/prestSinEq'),
+      prestamoTeslaBase('prestSinEq', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocAbierta',
+        equipo_turno_id: 'eqNoExiste',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+      }),
+    );
+    b.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestSinEq',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertFails(b.commit());
+  });
+
+  test('R06B-06: Préstamo con asistencia_id que no coincide con presentes/{uid}.asistencia_id falla', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(
+        doc(ctx.firestore(), 'asistencias_personal/asisOtra'),
+        asistenciaCandadoBase('asisOtra'),
+      );
+    });
+
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'tesla_prestamos/prestMismatch'),
+      prestamoTeslaBase('prestMismatch', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisOtra',
+        equipo_turno_id: 'eqMismatch',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+      }),
+    );
+    b.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestMismatch',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'equipos_turno/eqMismatch'),
+      equipoTurnoTeslaBase('eqMismatch', {
+        asistencia_id: 'asisOtra',
+        prestamo_tesla_id: 'prestMismatch',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    b.update(doc(f, 'asistencias_personal/asisOtra'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertFails(b.commit());
+  });
+
+  test('R06B-07: Préstamo a asistencia ya cerrada (hora_salida != null) falla', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'operativos/opActivo/presentes/uBrigSocorros'), {
+        uid: 'uBrigSocorros',
+        asistencia_id: 'asisSocCerrada',
+        ayudantia_slot: 'Socorros',
+        creado_en: Timestamp.now(),
+      });
+    });
+
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'tesla_prestamos/prestCerrada'),
+      prestamoTeslaBase('prestCerrada', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocCerrada',
+        equipo_turno_id: 'eqCerrada',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+      }),
+    );
+    b.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestCerrada',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'equipos_turno/eqCerrada'),
+      equipoTurnoTeslaBase('eqCerrada', {
+        asistencia_id: 'asisSocCerrada',
+        prestamo_tesla_id: 'prestCerrada',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    b.update(doc(f, 'asistencias_personal/asisSocCerrada'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertFails(b.commit());
+  });
+
+  test('R06B-08: uBrigTesla intenta incrementar equipos_bupc_pendientes en +2 falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'asistencias_personal/asisSocAbierta'), {
+        equipos_bupc_pendientes: 2,
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-09: uBrigTesla intenta modificar hora_salida o signos_vitales de uBrigSocorros falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'asistencias_personal/asisSocAbierta'), {
+        hora_salida: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'asistencias_personal/asisSocAbierta'), {
+        signos_vitales: {
+          spo2: 95,
+          fc: 80,
+          fr: 18,
+          ta: '110/70',
+          temp: 36.8,
+          tomado_en: null,
+          tomado_por: null,
+        },
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-10: Encargado de Socorros intenta crear equipos_turno falsificando origen_sistema TESLA falla', async () => {
+    const f = db('uJefeSocorros');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'equipos_turno/eqFalsoTesla'),
+      equipoTurnoTeslaBase('eqFalsoTesla', {
+        creado_por_uid: 'uJefeSocorros',
+        creado_por_nombre: 'Jefe Socorros',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    b.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  // --- Candado activo y D2 (5) ---
+
+  test('R06B-11: uBrigSocorros intenta cerrar su propia salida mientras tiene radio TESLA pendiente falla', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uBrigSocorros');
+    const b = writeBatch(f);
+    b.delete(doc(f, 'operativos/opActivo/presentes/uBrigSocorros'));
+    b.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      hora_salida: serverTimestamp(),
+      horas_totales: 2.5,
+      estado_operativo: 'Retirado',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R06B-12: Encargado de Socorros intenta marcar devuelto: true en equipos_turno TESLA falla', async () => {
+    await sembrarPrestamoCandadoActivo();
+    await assertFails(
+      updateDoc(doc(db('uJefeSocorros'), 'equipos_turno/eqCandado1'), {
+        devuelto: true,
+        estado_reporte: 'Devuelto',
+        devuelto_en: serverTimestamp(),
+        devuelto_por_uid: 'uJefeSocorros',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-13: Encargado de Socorros intenta levantar ActaIncidencia sobre equipos_turno TESLA falla', async () => {
+    await sembrarPrestamoCandadoActivo();
+    await assertFails(
+      updateDoc(doc(db('uJefeSocorros'), 'equipos_turno/eqCandado1'), {
+        estado_reporte: 'Incidencia',
+        acta_incidencia: {
+          motivo: 'Intento no autorizado',
+          evidencia_id: null,
+          registrado_por_uid: 'uJefeSocorros',
+          registrado_por_nombre: 'Jefe Socorros',
+          registrado_en: serverTimestamp(),
+        },
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-14: uJefeTesla levanta ActaIncidencia con evidencia WebP sobre equipos_turno TESLA de uBrigSocorros y decrementa pendientes (D2)', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+
+    b.set(doc(f, 'evidencias_equipos/evIncTesla1'), {
+      id: 'evIncTesla1',
+      equipo_id: 'eqCandado1',
+      asistencia_id: 'asisSocAbierta',
+      operativo_id: 'opActivo',
+      imagen_webp_base64: FOTO_WEBP_VALIDA,
+      creado_por_uid: 'uJefeTesla',
+      creado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'equipos_turno/eqCandado1'), {
+      estado_reporte: 'Incidencia',
+      acta_incidencia: {
+        motivo: 'Antena dañada durante el operativo',
+        evidencia_id: 'evIncTesla1',
+        registrado_por_uid: 'uJefeTesla',
+        registrado_por_nombre: 'Jefe Tesla',
+        registrado_en: serverTimestamp(),
+      },
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 0,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertSucceeds(b.commit());
+    const snapEv = await assertSucceeds(getDoc(doc(f, 'evidencias_equipos/evIncTesla1')));
+    assert.equal(snapEv.exists(), true);
+  });
+
+  test('R06B-15: uBrigSocorros reporta estado_reporte Con_Falla en su propio radio TESLA asignado', async () => {
+    await sembrarPrestamoCandadoActivo();
+    await assertSucceeds(
+      updateDoc(doc(db('uBrigSocorros'), 'equipos_turno/eqCandado1'), {
+        estado_reporte: 'Con_Falla',
+        falla_reportada: 'Audio entrecortado en canal 2',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  // --- Devolución, D1 y D3 (5) ---
+
+  test('R06B-16: uBrigTesla registra devolución normal (5 docs, 1 -> 0) y luego uBrigSocorros cierra su salida', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const fTesla = db('uBrigTesla');
+    const bDev = writeBatch(fTesla);
+
+    bDev.update(doc(fTesla, 'tesla_prestamos/prestCandado1'), {
+      estado: 'Devuelto',
+      cantidad_devuelta: 1,
+      cantidad_danada: 0,
+      fecha_regreso: serverTimestamp(),
+      cierre_sin_checklist: false,
+      regreso_observaciones: 'Devuelto en buen estado',
+      recibido_por_uid: 'uBrigTesla',
+      recibido_por_nombre: 'Brigadista Tesla',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bDev.update(doc(fTesla, 'tesla_activos/actRad001'), {
+      estado: 'Disponible',
+      prestamo_vigente: null,
+      cantidad_disponible: 1,
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bDev.set(
+      doc(fTesla, 'tesla_movimientos_activo/movRegCandado1'),
+      movimientoActivoBase('movRegCandado1', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        tipo: 'Regreso',
+        prestamo_id: 'prestCandado1',
+        operativo_id: 'opActivo',
+        evento_id: null,
+        detalle: 'Regreso normal de radio con candado',
+      }),
+    );
+    bDev.update(doc(fTesla, 'equipos_turno/eqCandado1'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bDev.update(doc(fTesla, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 0,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertSucceeds(bDev.commit());
+
+    const fSoc = db('uBrigSocorros');
+    const bSal = writeBatch(fSoc);
+    bSal.delete(doc(fSoc, 'operativos/opActivo/presentes/uBrigSocorros'));
+    bSal.update(doc(fSoc, 'asistencias_personal/asisSocAbierta'), {
+      hora_salida: serverTimestamp(),
+      horas_totales: 2.5,
+      estado_operativo: 'Retirado',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(bSal.commit());
+  });
+
+  test('R06B-17: uBrigTesla ejecuta liberación standalone por Pendiente_revision (D1, 2 docs)', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+
+    b.update(doc(f, 'equipos_turno/eqCandado1'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 0,
+      actualizado_en: serverTimestamp(),
+    });
+
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06B-18: Multi-activo (D3): 2 radios (2 -> 1 sigue bloqueado, 1 -> 0 permite salida)', async () => {
+    await sembrarPrestamoCandadoActivo({
+      prestamoId: 'prestCandado1',
+      activoId: 'actRad001',
+      activoCodigo: 'TES-RAD001',
+      equipoTurnoId: 'eqCandado1',
+      pendientes: 1,
+    });
+    await sembrarPrestamoCandadoActivo({
+      prestamoId: 'prestCandado2',
+      activoId: 'actRad002',
+      activoCodigo: 'TES-RAD002',
+      equipoTurnoId: 'eqCandado2',
+      pendientes: 2,
+    });
+
+    const fTesla = db('uBrigTesla');
+    const b1 = writeBatch(fTesla);
+    b1.update(doc(fTesla, 'equipos_turno/eqCandado1'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b1.update(doc(fTesla, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b1.commit());
+
+    // Aún con 1 pendiente -> salida bloqueada
+    const fSoc = db('uBrigSocorros');
+    const bSalFail = writeBatch(fSoc);
+    bSalFail.delete(doc(fSoc, 'operativos/opActivo/presentes/uBrigSocorros'));
+    bSalFail.update(doc(fSoc, 'asistencias_personal/asisSocAbierta'), {
+      hora_salida: serverTimestamp(),
+      horas_totales: 2.5,
+      estado_operativo: 'Retirado',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(bSalFail.commit());
+
+    // Segunda devolución baja 1 -> 0
+    const b2 = writeBatch(fTesla);
+    b2.update(doc(fTesla, 'equipos_turno/eqCandado2'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b2.update(doc(fTesla, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 0,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b2.commit());
+
+    // Ahora salida permitida
+    const bSalOk = writeBatch(fSoc);
+    bSalOk.delete(doc(fSoc, 'operativos/opActivo/presentes/uBrigSocorros'));
+    bSalOk.update(doc(fSoc, 'asistencias_personal/asisSocAbierta'), {
+      hora_salida: serverTimestamp(),
+      horas_totales: 2.5,
+      estado_operativo: 'Retirado',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(bSalOk.commit());
+  });
+
+  test('R06B-19: Intentar mutar asistencia_id o equipo_turno_id en tesla_prestamos falla', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uJefeTesla');
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestCandado1'), {
+        asistencia_id: 'otraAsistencia',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'tesla_prestamos/prestCandado1'), {
+        equipo_turno_id: 'otroEquipo',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-20: Intentar alterar origen_sistema, activo_tesla_id o prestamo_tesla_id en equipos_turno falla', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uJefeTesla');
+    await assertFails(
+      updateDoc(doc(f, 'equipos_turno/eqCandado1'), {
+        origen_sistema: 'OTRO',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'equipos_turno/eqCandado1'), {
+        activo_tesla_id: 'actRad002',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(f, 'equipos_turno/eqCandado1'), {
+        prestamo_tesla_id: 'prestAlterado',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  // --- Operativo Finalizado — D4 (4) ---
+
+  test('R06B-21: uBrigTesla intenta liberar equipos_turno TESLA en opFinalizado falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'equipos_turno/eqTeslaFin'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'asistencias_personal/asisSocFinalizado'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R06B-22: uJefeTesla libera equipos_turno TESLA y decrementa equipos_bupc_pendientes en opFinalizado (D4)', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'equipos_turno/eqTeslaFin'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'asistencias_personal/asisSocFinalizado'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R06B-23: uJefeTesla intenta incrementar equipos_bupc_pendientes en opFinalizado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'asistencias_personal/asisSocFinalizado'), {
+        equipos_bupc_pendientes: 3,
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R06B-24: uJefeTesla intenta liberar un equipos_turno no-TESLA de uBrigSocorros en opFinalizado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'equipos_turno/eqNoTeslaFin'), {
+        devuelto: true,
+        estado_reporte: 'Devuelto',
+        devuelto_en: serverTimestamp(),
+        devuelto_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  // --- Ajustes de auditoría D3, coherencia cruzada y D4 Admin no-Tesla (3) ---
+
+  test('R06B-25: Intentar transferir de responsable un préstamo activo con equipo_turno_id != null falla (D3)', async () => {
+    await sembrarPrestamoCandadoActivo();
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_prestamos/prestCandado1'), {
+      responsable_tipo: 'BUPC',
+      responsable_uid: 'uBrigTesla',
+      responsable_nombre: 'Brigadista Tesla',
+      responsable_info: '',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'tesla_activos/actRad001'), {
+      prestamo_vigente: {
+        prestamo_id: 'prestCandado1',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigTesla',
+        responsable_nombre: 'Brigadista Tesla',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R06B-26: Batch de alta con candado donde responsable_uid != usuario_uid o activo_id != activo_tesla_id falla', async () => {
+    const f = db('uBrigTesla');
+
+    // Caso A: responsable_uid difiere de equipos_turno.usuario_uid
+    const bUser = writeBatch(f);
+    bUser.set(
+      doc(f, 'tesla_prestamos/prestBadUser'),
+      prestamoTeslaBase('prestBadUser', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocAbierta',
+        equipo_turno_id: 'eqBadUser',
+        responsable_uid: 'uBrigTesla',
+        responsable_nombre: 'Brigadista Tesla',
+      }),
+    );
+    bUser.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestBadUser',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigTesla',
+        responsable_nombre: 'Brigadista Tesla',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bUser.set(
+      doc(f, 'equipos_turno/eqBadUser'),
+      equipoTurnoTeslaBase('eqBadUser', {
+        prestamo_tesla_id: 'prestBadUser',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    bUser.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(bUser.commit());
+
+    // Caso B: activo_id difiere de equipos_turno.activo_tesla_id
+    const bAct = writeBatch(f);
+    bAct.set(
+      doc(f, 'tesla_prestamos/prestBadAct'),
+      prestamoTeslaBase('prestBadAct', 'actRad001', {
+        activo_codigo: 'TES-RAD001',
+        contexto_uso: 'Operativo',
+        evento_id: null,
+        operativo_id: 'opActivo',
+        asistencia_id: 'asisSocAbierta',
+        equipo_turno_id: 'eqBadAct',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+      }),
+    );
+    bAct.update(doc(f, 'tesla_activos/actRad001'), {
+      estado: 'Prestado',
+      cantidad_disponible: 0,
+      prestamo_vigente: {
+        prestamo_id: 'prestBadAct',
+        libro: 'OPERATIVO_CANDADO',
+        responsable_tipo: 'BUPC',
+        responsable_uid: 'uBrigSocorros',
+        responsable_nombre: 'Integrante Prueba',
+        operativo_id: 'opActivo',
+        fecha_salida_local: '2026-12-08 08:30',
+      },
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bAct.set(
+      doc(f, 'equipos_turno/eqBadAct'),
+      equipoTurnoTeslaBase('eqBadAct', {
+        activo_tesla_id: 'actRad002',
+        prestamo_tesla_id: 'prestBadAct',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    bAct.update(doc(f, 'asistencias_personal/asisSocAbierta'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(bAct.commit());
+  });
+
+  test('R06B-27: Admin no-Tesla libera equipos_turno TESLA y decrementa equipos_bupc_pendientes en opFinalizado (D4)', async () => {
+    const f = db('uAdminCap');
+    const b = writeBatch(f);
+    b.update(doc(f, 'equipos_turno/eqTeslaFin'), {
+      devuelto: true,
+      estado_reporte: 'Devuelto',
+      devuelto_en: serverTimestamp(),
+      devuelto_por_uid: 'uAdminCap',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'asistencias_personal/asisSocFinalizado'), {
+      equipos_bupc_pendientes: 1,
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+});
