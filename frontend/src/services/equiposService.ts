@@ -24,7 +24,21 @@ import { despacharEscrituraOffline, estaEnLinea } from '../lib/colaOffline'
 import { db } from '../lib/firebase'
 import { comprimirImagenAWebP } from '../lib/imageCompression'
 import { ayudantiaEfectiva, ayudantiaJefatura, type AyudantiaActiva } from '../lib/permisos'
-import type { AsistenciaPersonal, EquipoTurno, EvidenciaEquipo, Usuario } from '../types'
+import {
+  esEquipoOrigenTesla,
+  esJefeTeslaOAdmin,
+  fusionarEquiposPorId,
+  MENSAJE_LIBERACION_EXCLUSIVA_TESLA,
+  puedeDevolverEquipoEnSabupc,
+  puedeLevantarActaEquipo,
+} from '../lib/permisosEquipoTesla'
+import type {
+  AsistenciaPersonal,
+  EquipoTurno,
+  EstatusOperativo,
+  EvidenciaEquipo,
+  Usuario,
+} from '../types'
 import { cerrarSalidaConCandado } from './asistenciasService'
 import { nombreCompleto } from './authService'
 
@@ -315,7 +329,20 @@ export async function asignarEquipoBupcMultiple(
 export async function marcarEquipoDevueltoOk(
   encargado: Usuario,
   equipo: EquipoTurno,
+  estadoOperativo?: EstatusOperativo,
 ): Promise<void> {
+  if (esEquipoOrigenTesla(equipo)) {
+    const autorizado =
+      estadoOperativo !== undefined
+        ? puedeDevolverEquipoEnSabupc(encargado, equipo, estadoOperativo)
+        : esJefeTeslaOAdmin(encargado)
+    if (!autorizado) {
+      throw new Error(
+        `${MENSAJE_LIBERACION_EXCLUSIVA_TESLA}. La devolución ordinaria se registra en S.T.B.U.P.C.; en S.A.B.U.P.C. solo Jefatura TESLA o Administración pueden liberar un equipo TESLA en operativo finalizado.`,
+      )
+    }
+  }
+
   const equipoDoc = doc(equiposRef, equipo.id)
   const asistenciaDoc = doc(asistenciasRef, equipo.asistencia_id)
 
@@ -357,13 +384,22 @@ export async function marcarEquipoDevueltoOk(
   }
 
   await runTransaction(db, async (tx) => {
-    const [eqSnap, asisSnap] = await Promise.all([tx.get(equipoDoc), tx.get(asistenciaDoc)])
-    if (!eqSnap.exists() || !asisSnap.exists()) {
-      throw new Error('No se encontró el registro de equipo o asistencia.')
+    const eqSnap = await tx.get(equipoDoc)
+    if (!eqSnap.exists()) {
+      throw new Error('No se encontró el registro de equipo.')
     }
 
     const eqActual = eqSnap.data() as EquipoTurno
-    const asisActual = asisSnap.data() as AsistenciaPersonal
+    const esTesla = esEquipoOrigenTesla(eqActual)
+
+    let asisActual: AsistenciaPersonal | null = null
+    if (!esTesla) {
+      const asisSnap = await tx.get(asistenciaDoc)
+      if (!asisSnap.exists()) {
+        throw new Error('No se encontró el registro de asistencia.')
+      }
+      asisActual = asisSnap.data() as AsistenciaPersonal
+    }
 
     if (eqActual.origen_material !== 'BUPC_Asignado') {
       throw new Error('Solo el material BUPC asignado requiere recepción de devolución.')
@@ -382,7 +418,9 @@ export async function marcarEquipoDevueltoOk(
 
     tx.update(asistenciaDoc, {
       equipos_bupc_pendientes:
-        asisActual.equipos_bupc_pendientes > 0 ? increment(-1) : 0,
+        esTesla || (asisActual !== null && asisActual.equipos_bupc_pendientes > 0)
+          ? increment(-1)
+          : 0,
       actualizado_en: serverTimestamp(),
     })
 
@@ -420,6 +458,12 @@ export async function recibirPendientesOkYCerrarSalida(
   const pendientes = equiposDeAsistencia.filter(
     (eq) => eq.origen_material === 'BUPC_Asignado' && !eq.devuelto && eq.acta_incidencia === null,
   )
+
+  if (pendientes.some(esEquipoOrigenTesla)) {
+    throw new Error(
+      `${MENSAJE_LIBERACION_EXCLUSIVA_TESLA}. Hay material de Inventario TESLA pendiente; primero debe devolverse en S.T.B.U.P.C. o liberarse mediante Acta de Incidencia por Jefatura TESLA / Administración.`,
+    )
+  }
 
   const asistenciaDoc = doc(asistenciasRef, asistencia.id)
   const encargadoNombre = nombreCompleto(encargado)
@@ -536,7 +580,20 @@ export async function levantarActaIncidencia(
   equipo: EquipoTurno,
   motivo: string,
   archivoEvidencia?: File | null,
+  estadoOperativo?: EstatusOperativo,
 ): Promise<void> {
+  if (esEquipoOrigenTesla(equipo)) {
+    const autorizado =
+      estadoOperativo !== undefined
+        ? puedeLevantarActaEquipo(encargado, equipo, estadoOperativo)
+        : esJefeTeslaOAdmin(encargado)
+    if (!autorizado) {
+      throw new Error(
+        `${MENSAJE_LIBERACION_EXCLUSIVA_TESLA}. Solo Jefatura TESLA o Administración pueden levantar un Acta de Incidencia sobre equipos de origen TESLA.`,
+      )
+    }
+  }
+
   if (!estaEnLinea()) {
     throw new Error(
       'Sin conexión a internet. Levantar un Acta de Incidencia requiere conexión para validar el artículo y resguardar la evidencia en el servidor.',
@@ -564,13 +621,22 @@ export async function levantarActaIncidencia(
   const evidenciaDoc = evidenciaBase64 ? doc(evidenciasRef) : null
 
   await runTransaction(db, async (tx) => {
-    const [eqSnap, asisSnap] = await Promise.all([tx.get(equipoDoc), tx.get(asistenciaDoc)])
-    if (!eqSnap.exists() || !asisSnap.exists()) {
-      throw new Error('No se encontró el registro de equipo o asistencia.')
+    const eqSnap = await tx.get(equipoDoc)
+    if (!eqSnap.exists()) {
+      throw new Error('No se encontró el registro de equipo.')
     }
 
     const eqActual = eqSnap.data() as EquipoTurno
-    const asisActual = asisSnap.data() as AsistenciaPersonal
+    const esTesla = esEquipoOrigenTesla(eqActual)
+
+    let asisActual: AsistenciaPersonal | null = null
+    if (!esTesla) {
+      const asisSnap = await tx.get(asistenciaDoc)
+      if (!asisSnap.exists()) {
+        throw new Error('No se encontró el registro de asistencia.')
+      }
+      asisActual = asisSnap.data() as AsistenciaPersonal
+    }
 
     if (eqActual.origen_material !== 'BUPC_Asignado') {
       throw new Error('Solo el material BUPC asignado puede liberar candado por incidencia.')
@@ -605,7 +671,9 @@ export async function levantarActaIncidencia(
 
     tx.update(asistenciaDoc, {
       equipos_bupc_pendientes:
-        asisActual.equipos_bupc_pendientes > 0 ? increment(-1) : 0,
+        esTesla || (asisActual !== null && asisActual.equipos_bupc_pendientes > 0)
+          ? increment(-1)
+          : 0,
       actualizado_en: serverTimestamp(),
     })
 
@@ -725,26 +793,72 @@ export function escucharEquiposDeOperativo(
       )
     : query(equiposRef, where('operativo_id', '==', operativoId))
 
-  return onSnapshot(
+  if (ayudantiaFiltro !== 'Tesla') {
+    return onSnapshot(
+      consulta,
+      { includeMetadataChanges: true },
+      (snap) => {
+        const lista = snap.docs.map((d) => ({
+          ...(d.data() as EquipoTurno),
+          sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
+        }))
+        lista.sort(
+          (a, b) =>
+            (b.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER) -
+            (a.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER),
+        )
+        alCambiar(lista)
+      },
+      (err) => {
+        if (alFallar) alFallar(err)
+        else console.warn('[SABUPC] Error al leer equipos de operativo:', err.code)
+      },
+    )
+  }
+
+  let listaBase: EquipoTurno[] = []
+  let listaTesla: EquipoTurno[] = []
+  const emitir = () => alCambiar(fusionarEquiposPorId(listaBase, listaTesla))
+
+  const unsubBase = onSnapshot(
     consulta,
     { includeMetadataChanges: true },
     (snap) => {
-      const lista = snap.docs.map((d) => ({
+      listaBase = snap.docs.map((d) => ({
         ...(d.data() as EquipoTurno),
         sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
       }))
-      lista.sort(
-        (a, b) =>
-          (b.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER) -
-          (a.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER),
-      )
-      alCambiar(lista)
+      emitir()
     },
     (err) => {
       if (alFallar) alFallar(err)
       else console.warn('[SABUPC] Error al leer equipos de operativo:', err.code)
     },
   )
+
+  const consultaTesla = query(equiposRef, where('origen_sistema', '==', 'TESLA'))
+  const unsubTesla = onSnapshot(
+    consultaTesla,
+    { includeMetadataChanges: true },
+    (snap) => {
+      listaTesla = snap.docs
+        .map((d) => ({
+          ...(d.data() as EquipoTurno),
+          sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
+        }))
+        .filter((e) => e.operativo_id === operativoId)
+      emitir()
+    },
+    (err) => {
+      if (alFallar) alFallar(err)
+      else console.warn('[SABUPC] Error al leer equipos TESLA de operativo:', err.code)
+    },
+  )
+
+  return () => {
+    unsubBase()
+    unsubTesla()
+  }
 }
 
 export const LIMITE_EQUIPOS_PAGINA = 50
@@ -838,28 +952,81 @@ export function escucharResguardoGlobalBupc(
         where('devuelto', '==', false),
       )
 
-  return onSnapshot(
+  if (ayudantiaFiltro !== 'Tesla') {
+    return onSnapshot(
+      consulta,
+      { includeMetadataChanges: true },
+      (snap) => {
+        const lista = snap.docs
+          .map((d) => ({
+            ...(d.data() as EquipoTurno),
+            sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
+          }))
+          .filter((e) => e.acta_incidencia === null)
+        lista.sort(
+          (a, b) =>
+            (b.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER) -
+            (a.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER),
+        )
+        alCambiar(lista)
+      },
+      (err) => {
+        if (alFallar) alFallar(err)
+        else console.warn('[SABUPC] Error al leer Resguardo Global:', err.code)
+      },
+    )
+  }
+
+  let listaBase: EquipoTurno[] = []
+  let listaTesla: EquipoTurno[] = []
+  const emitir = () => alCambiar(fusionarEquiposPorId(listaBase, listaTesla))
+
+  const unsubBase = onSnapshot(
     consulta,
     { includeMetadataChanges: true },
     (snap) => {
-      const lista = snap.docs
+      listaBase = snap.docs
         .map((d) => ({
           ...(d.data() as EquipoTurno),
           sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
         }))
         .filter((e) => e.acta_incidencia === null)
-      lista.sort(
-        (a, b) =>
-          (b.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER) -
-          (a.creado_en?.toMillis() ?? Number.MAX_SAFE_INTEGER),
-      )
-      alCambiar(lista)
+      emitir()
     },
     (err) => {
       if (alFallar) alFallar(err)
       else console.warn('[SABUPC] Error al leer Resguardo Global:', err.code)
     },
   )
+
+  const consultaTesla = query(equiposRef, where('origen_sistema', '==', 'TESLA'))
+  const unsubTesla = onSnapshot(
+    consultaTesla,
+    { includeMetadataChanges: true },
+    (snap) => {
+      listaTesla = snap.docs
+        .map((d) => ({
+          ...(d.data() as EquipoTurno),
+          sync_status: d.metadata.hasPendingWrites ? ('pendiente' as const) : ('sincronizado' as const),
+        }))
+        .filter(
+          (e) =>
+            e.origen_material === 'BUPC_Asignado' &&
+            e.devuelto === false &&
+            e.acta_incidencia === null,
+        )
+      emitir()
+    },
+    (err) => {
+      if (alFallar) alFallar(err)
+      else console.warn('[SABUPC] Error al leer Resguardo Global TESLA:', err.code)
+    },
+  )
+
+  return () => {
+    unsubBase()
+    unsubTesla()
+  }
 }
 
 /**

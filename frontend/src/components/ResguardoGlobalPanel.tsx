@@ -10,7 +10,13 @@ import {
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useDirectorio } from '../context/DirectorioContext'
 import { normalizarNombrePropio } from '../lib/nombres'
-import { ayudantiaJefatura, esAdmin, esOperativoCerrado } from '../lib/permisos'
+import { ayudantiaJefatura, esOperativoCerrado } from '../lib/permisos'
+import {
+  esEquipoOrigenTesla,
+  MENSAJE_LIBERACION_EXCLUSIVA_TESLA,
+  puedeDevolverEquipoEnSabupc,
+  puedeLevantarActaEquipo,
+} from '../lib/permisosEquipoTesla'
 import { mensajeDeError } from '../services/authService'
 import {
   escucharResguardoGlobalBupc,
@@ -33,7 +39,6 @@ function formatearHoraCorta(ms?: number): string {
 }
 
 export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
-  const soyAdmin = esAdmin(encargado)
   const ayJefe = ayudantiaJefatura(encargado)
   const { usuarios: directorio } = useDirectorio()
   const [equipos, setEquipos] = useState<EquipoTurno[]>([])
@@ -80,7 +85,12 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
   const equiposEnAlcance = useMemo(
     () =>
       uidsAyudantia
-        ? equipos.filter((e) => e.ayudantia_slot === ayJefe || uidsAyudantia.has(e.usuario_uid))
+        ? equipos.filter(
+            (e) =>
+              e.ayudantia_slot === ayJefe ||
+              uidsAyudantia.has(e.usuario_uid) ||
+              (ayJefe === 'Tesla' && esEquipoOrigenTesla(e)),
+          )
         : equipos,
     [equipos, uidsAyudantia, ayJefe],
   )
@@ -126,7 +136,8 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
     setError(null)
     setAviso(null)
     try {
-      await marcarEquipoDevueltoOk(encargado, eq)
+      const op = mapaOperativos.get(eq.operativo_id)
+      await marcarEquipoDevueltoOk(encargado, eq, op?.estatus)
       setAviso(`Devolución OK registrada: ${eq.nombre_articulo} (${eq.usuario_nombre}).`)
     } catch (err) {
       setError(err instanceof Error ? err.message : mensajeDeError(err))
@@ -146,11 +157,13 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
     setError(null)
     setAviso(null)
     try {
+      const op = mapaOperativos.get(incidenciaObjetivo.operativo_id)
       await levantarActaIncidencia(
         encargado,
         incidenciaObjetivo,
         motivoIncidencia,
         archivoEvidencia,
+        op?.estatus,
       )
       setAviso(`Acta de Incidencia registrada para ${incidenciaObjetivo.nombre_articulo}.`)
       setIncidenciaObjetivo(null)
@@ -287,18 +300,27 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
             {filtrados.map((eq) => {
               const op = mapaOperativos.get(eq.operativo_id)
               const opCerrado = esOperativoCerrado(op)
-              const puedeLiberar = !opCerrado || soyAdmin
+              const esTesla = esEquipoOrigenTesla(eq)
+              const puedeDevolver = puedeDevolverEquipoEnSabupc(encargado, eq, op?.estatus)
+              const puedeActa = puedeLevantarActaEquipo(encargado, eq, op?.estatus)
               const opNombre = eq.operativo_nombre || op?.nombre || 'Operativo'
               const cantidad = eq.cantidad ?? 1
               return (
                 <div key={eq.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-tinta dark:text-noche-tinta">
-                        {cantidad > 1 ? `${cantidad}× ` : ''}
-                        {eq.nombre_articulo}
-                        {eq.codigo_inventario ? ` · ${eq.codigo_inventario}` : ''}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate text-xs font-bold text-tinta dark:text-noche-tinta">
+                          {cantidad > 1 ? `${cantidad}× ` : ''}
+                          {eq.nombre_articulo}
+                          {eq.codigo_inventario ? ` · ${eq.codigo_inventario}` : ''}
+                        </p>
+                        {esTesla && (
+                          <span className="shrink-0 rounded bg-udec px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                            TESLA
+                          </span>
+                        )}
+                      </div>
                       <p className="truncate text-[11px] text-tinta-suave dark:text-noche-tinta-suave">
                         {normalizarNombrePropio(eq.usuario_nombre)} · {opNombre}
                         {opCerrado ? ` (${op?.estatus})` : ''} ·{' '}
@@ -319,28 +341,41 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
                     </div>
                   </div>
 
-                  {puedeLiberar && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={ocupadoId === eq.id}
-                        onClick={() => void manejarDevolverOk(eq)}
-                        className="cursor-pointer rounded border border-activo bg-activo-suave px-2.5 py-1 text-[11px] font-bold text-activo disabled:opacity-50 dark:border-activo-claro dark:bg-noche-campo dark:text-activo-claro"
-                      >
-                        Devolver OK
-                      </button>
-                      <button
-                        type="button"
-                        disabled={ocupadoId === eq.id}
-                        onClick={() => {
-                          setIncidenciaObjetivo(eq)
-                          setMotivoIncidencia('')
-                          setArchivoEvidencia(null)
-                        }}
-                        className="cursor-pointer rounded border border-alerta bg-tarjeta px-2.5 py-1 text-[11px] font-bold text-alerta disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
-                      >
-                        Acta de Incidencia
-                      </button>
+                  {esTesla && !puedeDevolver && !puedeActa ? (
+                    <span className="text-[11px] font-semibold text-tinta-suave dark:text-noche-tinta-suave">
+                      {MENSAJE_LIBERACION_EXCLUSIVA_TESLA}
+                    </span>
+                  ) : (puedeDevolver || puedeActa) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {esTesla && !puedeDevolver && (
+                        <span className="text-[11px] text-tinta-suave dark:text-noche-tinta-suave">
+                          Devolver en S.T.B.U.P.C.
+                        </span>
+                      )}
+                      {puedeDevolver && (
+                        <button
+                          type="button"
+                          disabled={ocupadoId === eq.id}
+                          onClick={() => void manejarDevolverOk(eq)}
+                          className="cursor-pointer rounded border border-activo bg-activo-suave px-2.5 py-1 text-[11px] font-bold text-activo disabled:opacity-50 dark:border-activo-claro dark:bg-noche-campo dark:text-activo-claro"
+                        >
+                          Devolver OK
+                        </button>
+                      )}
+                      {puedeActa && (
+                        <button
+                          type="button"
+                          disabled={ocupadoId === eq.id}
+                          onClick={() => {
+                            setIncidenciaObjetivo(eq)
+                            setMotivoIncidencia('')
+                            setArchivoEvidencia(null)
+                          }}
+                          className="cursor-pointer rounded border border-alerta bg-tarjeta px-2.5 py-1 text-[11px] font-bold text-alerta disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
+                        >
+                          Acta de Incidencia
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -374,7 +409,9 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
                 {filtrados.map((eq) => {
                   const op = mapaOperativos.get(eq.operativo_id)
                   const opCerrado = esOperativoCerrado(op)
-                  const puedeLiberar = !opCerrado || soyAdmin
+                  const esTesla = esEquipoOrigenTesla(eq)
+                  const puedeDevolver = puedeDevolverEquipoEnSabupc(encargado, eq, op?.estatus)
+                  const puedeActa = puedeLevantarActaEquipo(encargado, eq, op?.estatus)
                   const opNombre = eq.operativo_nombre || op?.nombre || 'Operativo'
                   const cantidad = eq.cantidad ?? 1
                   return (
@@ -388,6 +425,11 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
                             {cantidad > 1 ? `${cantidad}× ` : ''}
                             {eq.nombre_articulo}
                           </span>
+                          {esTesla && (
+                            <span className="rounded bg-udec px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                              TESLA
+                            </span>
+                          )}
                           {eq.codigo_inventario && (
                             <span className="rounded bg-superficie-suave px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-tinta-suave dark:bg-noche-campo dark:text-noche-tinta-suave">
                               {eq.codigo_inventario}
@@ -424,32 +466,45 @@ export function ResguardoGlobalPanel({ encargado }: ResguardoGlobalPanelProps) {
                         )}
                       </td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
-                        {!puedeLiberar ? (
+                        {esTesla && !puedeDevolver && !puedeActa ? (
+                          <span className="text-[11px] font-semibold text-tinta-suave dark:text-noche-tinta-suave">
+                            {MENSAJE_LIBERACION_EXCLUSIVA_TESLA}
+                          </span>
+                        ) : !puedeDevolver && !puedeActa ? (
                           <span className="text-[11px] text-tinta-suave dark:text-noche-tinta-suave">
                             {op?.estatus === 'Cancelado' ? 'Cancelado' : 'Finalizado'}
                           </span>
                         ) : (
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={ocupadoId === eq.id}
-                              onClick={() => void manejarDevolverOk(eq)}
-                              className="cursor-pointer rounded border border-activo bg-activo-suave px-2.5 py-1 text-[11px] font-bold text-activo hover:bg-activo-hover disabled:opacity-50 dark:border-activo-claro dark:bg-noche-campo dark:text-activo-claro"
-                            >
-                              Devolver OK
-                            </button>
-                            <button
-                              type="button"
-                              disabled={ocupadoId === eq.id}
-                              onClick={() => {
-                                setIncidenciaObjetivo(eq)
-                                setMotivoIncidencia('')
-                                setArchivoEvidencia(null)
-                              }}
-                              className="cursor-pointer rounded border border-alerta bg-tarjeta px-2.5 py-1 text-[11px] font-bold text-alerta hover:bg-alerta-suave disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
-                            >
-                              Acta
-                            </button>
+                            {esTesla && !puedeDevolver && (
+                              <span className="text-[11px] text-tinta-suave dark:text-noche-tinta-suave">
+                                En S.T.B.U.P.C.
+                              </span>
+                            )}
+                            {puedeDevolver && (
+                              <button
+                                type="button"
+                                disabled={ocupadoId === eq.id}
+                                onClick={() => void manejarDevolverOk(eq)}
+                                className="cursor-pointer rounded border border-activo bg-activo-suave px-2.5 py-1 text-[11px] font-bold text-activo hover:bg-activo-hover disabled:opacity-50 dark:border-activo-claro dark:bg-noche-campo dark:text-activo-claro"
+                              >
+                                Devolver OK
+                              </button>
+                            )}
+                            {puedeActa && (
+                              <button
+                                type="button"
+                                disabled={ocupadoId === eq.id}
+                                onClick={() => {
+                                  setIncidenciaObjetivo(eq)
+                                  setMotivoIncidencia('')
+                                  setArchivoEvidencia(null)
+                                }}
+                                className="cursor-pointer rounded border border-alerta bg-tarjeta px-2.5 py-1 text-[11px] font-bold text-alerta hover:bg-alerta-suave disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
+                              >
+                                Acta
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>

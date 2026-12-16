@@ -518,7 +518,7 @@ export function BitacoraPersonalSection({ encargado, operativo }: BitacoraPerson
     setError(null)
     setAviso(null)
     try {
-      await marcarEquipoDevueltoOk(encargado, eq)
+      await marcarEquipoDevueltoOk(encargado, eq, operativo.estatus)
       setAviso(`Devolución OK registrada: ${eq.nombre_articulo} (${eq.usuario_nombre}).`)
     } catch (err) {
       setError(err instanceof Error ? err.message : mensajeDeError(err))
@@ -567,6 +567,7 @@ export function BitacoraPersonalSection({ encargado, operativo }: BitacoraPerson
         incidenciaObjetivo,
         motivoIncidencia,
         archivoEvidencia,
+        operativo.estatus,
       )
       setAviso(`Acta de Incidencia registrada para ${incidenciaObjetivo.nombre_articulo}.`)
       setIncidenciaObjetivo(null)
@@ -1144,6 +1145,7 @@ export function BitacoraPersonalSection({ encargado, operativo }: BitacoraPerson
       {candadoBloqueo && (
         <CandadoDuroModal
           modo="encargado"
+          encargado={encargado}
           usuarioNombre={candadoBloqueo.asistencia.usuario_nombre}
           pendientes={candadoBloqueo.pendientes}
           alAbrirResguardo={() => {
@@ -1219,6 +1221,8 @@ export function BitacoraPersonalSection({ encargado, operativo }: BitacoraPerson
 
       {asistenciaMaterialActiva && (
         <ModalMaterialBitacora
+          encargado={encargado}
+          estadoOperativo={operativo.estatus}
           asistencia={asistenciaMaterialActiva}
           equiposBupc={equiposBupcMaterialActivo}
           equiposPropios={equiposPropiosMaterialActivo}
@@ -1296,7 +1300,7 @@ export function BitacoraPersonalSection({ encargado, operativo }: BitacoraPerson
         />
       )}
 
-      {incidenciaObjetivo && !esFinalizado && (
+      {incidenciaObjetivo && (
         <ModalActaIncidenciaBitacora
           objetivo={incidenciaObjetivo}
           motivo={motivoIncidencia}
