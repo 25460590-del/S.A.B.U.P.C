@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app'
-import { getAuth } from 'firebase/auth'
+import { connectAuthEmulator, getAuth } from 'firebase/auth'
 import {
+  connectFirestoreEmulator,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -24,3 +25,20 @@ auth.languageCode = 'es'
 export const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 })
+
+function parsearPuertoEmulador(valor: string | undefined, defecto: number): number {
+  const numero = Number.parseInt(valor ?? '', 10)
+  return Number.isInteger(numero) && numero > 0 && numero <= 65535 ? numero : defecto
+}
+
+// ADR-04: conexión opcional a emuladores locales estrictamente en DEV.
+if (import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === 'true') {
+  const host = (import.meta.env.VITE_EMULATOR_HOST || '127.0.0.1').trim()
+  const puertoFirestore = parsearPuertoEmulador(import.meta.env.VITE_FIRESTORE_EMULATOR_PORT, 8080)
+  const puertoAuth = parsearPuertoEmulador(import.meta.env.VITE_AUTH_EMULATOR_PORT, 9099)
+  connectFirestoreEmulator(db, host, puertoFirestore)
+  connectAuthEmulator(auth, `http://${host}:${puertoAuth}`, { disableWarnings: true })
+  console.info(
+    `[EMULADOR LOCAL] S.A.B.U.P.C. conectado a Firestore (${host}:${puertoFirestore}) y Auth (${host}:${puertoAuth}).`,
+  )
+}
