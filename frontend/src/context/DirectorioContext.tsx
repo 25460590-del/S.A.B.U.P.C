@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ayudantiaJefatura, esAdmin, esEncargado } from '../lib/permisos'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ayudantiaEfectiva, ayudantiaJefatura, esAdmin, esEncargado, etapaEfectiva } from '../lib/permisos'
 import { escucharDirectorioSegunRol, mensajeDeError } from '../services/authService'
 import type { Usuario } from '../types'
 
@@ -44,13 +44,20 @@ export function DirectorioProvider({ perfil, children }: DirectorioProviderProps
     error: null,
   })
 
-  const claveAlcance = `${perfil.uid}|${perfil.rol_sistema}|${perfil.etapa}|${perfil.ayudantia}|${(perfil.grupos_a_cargo ?? []).join(',')}`
+  const etapaEf = etapaEfectiva(perfil)
+  const ayudantiaEf = ayudantiaEfectiva(perfil)
+  const claveAlcance = `${perfil.uid}|${perfil.estatus}|${perfil.rol_sistema}|${etapaEf}|${ayudantiaEf}|${(perfil.grupos_a_cargo ?? []).join(',')}`
+
+  const perfilRef = useRef(perfil)
+  useEffect(() => {
+    perfilRef.current = perfil
+  })
 
   useEffect(() => {
     if (!requiereDirectorio) return
 
     const cancelar = escucharDirectorioSegunRol(
-      perfil,
+      perfilRef.current,
       (lista) => {
         setEstado({
           clave: claveAlcance,
@@ -70,7 +77,7 @@ export function DirectorioProvider({ perfil, children }: DirectorioProviderProps
     )
 
     return cancelar
-  }, [requiereDirectorio, claveAlcance, perfil])
+  }, [requiereDirectorio, claveAlcance])
 
   const valor = useMemo<DirectorioContextValue>(() => {
     if (!requiereDirectorio) {

@@ -399,21 +399,50 @@ export async function actualizarTelefonoPropio(
 
 // ── Listeners en tiempo real ─────────────────────────────────────────────────
 
+function serializarValorFirmaPerfil(valor: unknown): unknown {
+  if (valor === null || valor === undefined || typeof valor !== 'object') return valor
+  if (typeof (valor as { toMillis?: unknown }).toMillis === 'function') {
+    const ts = valor as { seconds?: number; nanoseconds?: number; toMillis: () => number }
+    return typeof ts.seconds === 'number' && typeof ts.nanoseconds === 'number'
+      ? `ts:${ts.seconds}.${ts.nanoseconds}`
+      : `ts:${ts.toMillis()}`
+  }
+  if (Array.isArray(valor)) return valor.map(serializarValorFirmaPerfil)
+  const ordenado: Record<string, unknown> = {}
+  for (const clave of Object.keys(valor as Record<string, unknown>).sort()) {
+    ordenado[clave] = serializarValorFirmaPerfil((valor as Record<string, unknown>)[clave])
+  }
+  return ordenado
+}
+
 /**
  * Escucha `usuarios/{uid}`. Entrega `undefined` mientras la caché local aún no
  * confirma con el servidor, `null` si el expediente no existe.
+ * Omite emisiones idénticas en caché→servidor cuando ningún campo del documento cambió.
  */
 export function escucharPerfil(
   uid: string,
   alCambiar: (perfil: Usuario | null | undefined) => void,
   alFallar: (error: FirestoreError) => void,
 ): Unsubscribe {
+  let ultimaFirma: string | null = null
   return onSnapshot(
     doc(usuariosRef, uid),
     { includeMetadataChanges: true },
     (snap) => {
-      if (snap.exists()) alCambiar(normalizarUsuario(snap.data() as Usuario))
-      else alCambiar(snap.metadata.fromCache ? undefined : null)
+      if (snap.exists()) {
+        const perfil = normalizarUsuario(snap.data() as Usuario)
+        const firma = `doc:${JSON.stringify(serializarValorFirmaPerfil(perfil))}`
+        if (firma === ultimaFirma) return
+        ultimaFirma = firma
+        alCambiar(perfil)
+      } else {
+        const siguiente = snap.metadata.fromCache ? undefined : null
+        const firma = siguiente === undefined ? '__cache_vacio__' : '__no_existe__'
+        if (firma === ultimaFirma) return
+        ultimaFirma = firma
+        alCambiar(siguiente)
+      }
     },
     alFallar,
   )
