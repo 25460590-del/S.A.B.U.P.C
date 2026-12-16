@@ -12,9 +12,13 @@ import {
   Radio,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIAS_OPERATIVO } from '../constants/catalogos'
 import { IndicadorAlcanceAyudantia } from '../components/IndicadorAlcanceAyudantia'
+import {
+  calcularIdsOperativosFaltantes,
+  fusionarOperativosExtra,
+} from '../lib/operativosFaltantes'
 import { ayudantiaJefatura, puedeUsarRadio } from '../lib/permisos'
 import {
   escucharMisAsistencias,
@@ -422,7 +426,8 @@ export function HistorialDualPage({
   const [cursorOps, setCursorOps] = useState<PaginaOperativos['ultimoDoc']>(null)
   const [hayMasOps, setHayMasOps] = useState(false)
   const [cargandoOps, setCargandoOps] = useState(false)
-  const [operativosExtra, setOperativosExtra] = useState<Record<string, Operativo>>({})
+  const [operativosExtra, setOperativosExtra] = useState<Record<string, Operativo | null>>({})
+  const idsOperativosConsultadosRef = useRef<Set<string>>(new Set())
   const [cargando, setCargando] = useState(true)
 
   // Filtros del Archivo Operativo Global
@@ -473,7 +478,7 @@ export function HistorialDualPage({
     }
   }, [])
 
-  const misAsistencias = (() => {
+  const misAsistencias = useMemo(() => {
     const mapa = new Map<string, AsistenciaPersonal>()
     for (const a of asistenciasVivo) mapa.set(a.id, a)
     for (const a of asistenciasExtra) {
@@ -482,15 +487,25 @@ export function HistorialDualPage({
     return Array.from(mapa.values()).sort(
       (a, b) => (b.hora_entrada?.toMillis() ?? 0) - (a.hora_entrada?.toMillis() ?? 0),
     )
-  })()
+  }, [asistenciasVivo, asistenciasExtra])
+
+  const idsOperativosFaltantesKey = useMemo(
+    () =>
+      calcularIdsOperativosFaltantes(
+        misAsistencias,
+        operativos.map((o) => o.id),
+        operativosExtra,
+      ).join('|'),
+    [misAsistencias, operativos, operativosExtra],
+  )
 
   // Resolver metadatos (categoría) puntualmente solo si alguna asistencia personal apunta a un
-  // operativo fuera de las páginas cargadas
+  // operativo fuera de las páginas cargadas; cachea negativos (`null`) para no re-consultar fallidos.
   useEffect(() => {
-    const presentes = new Set([...operativos.map((o) => o.id), ...Object.keys(operativosExtra)])
-    const faltantes = Array.from(
-      new Set(misAsistencias.map((a) => a.operativo_id).filter((id) => id && !presentes.has(id))),
-    )
+    if (!idsOperativosFaltantesKey) return
+    const faltantes = idsOperativosFaltantesKey
+      .split('|')
+      .filter((id) => id && !idsOperativosConsultadosRef.current.has(id))
     if (faltantes.length === 0) return
     let activo = true
     void Promise.all(
@@ -500,23 +515,24 @@ export function HistorialDualPage({
       }),
     ).then((pares) => {
       if (!activo) return
-      setOperativosExtra((prev) => {
-        const copia = { ...prev }
-        for (const [id, op] of pares) {
-          if (op) copia[id] = op
-        }
-        return copia
-      })
+      for (const [id] of pares) {
+        idsOperativosConsultadosRef.current.add(id)
+      }
+      setOperativosExtra((prev) => fusionarOperativosExtra(prev, pares))
     })
     return () => {
       activo = false
     }
-  }, [misAsistencias, operativos, operativosExtra])
+  }, [idsOperativosFaltantesKey])
 
-  const mapaOperativos = new Map<string, Operativo>([
-    ...operativos.map((o) => [o.id, o] as const),
-    ...Object.entries(operativosExtra),
-  ])
+  const mapaOperativos = useMemo(() => {
+    const mapa = new Map<string, Operativo>()
+    for (const o of operativos) mapa.set(o.id, o)
+    for (const [id, op] of Object.entries(operativosExtra)) {
+      if (op) mapa.set(id, op)
+    }
+    return mapa
+  }, [operativos, operativosExtra])
   const asistenciasCerradas = misAsistencias.filter((a) => a.hora_salida !== null)
   const { totalHoras, desglose } = calcularDesgloseHoras(asistenciasCerradas, mapaOperativos)
 

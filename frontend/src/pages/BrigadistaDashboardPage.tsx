@@ -15,7 +15,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BupcLogo } from '../components/BupcLogo'
 import { CandadoDuroModal } from '../components/CandadoDuroModal'
 import { QrScannerModal } from '../components/QrScannerModal'
@@ -134,8 +134,13 @@ export function BrigadistaDashboardPage({ perfil, enfoque }: BrigadistaDashboard
     }
   }, [perfil.uid])
 
+  const operativosActivosRef = useRef(operativosActivos)
+  useEffect(() => {
+    operativosActivosRef.current = operativosActivos
+  })
+
   const idsOperativosActivos = useMemo(
-    () => operativosActivos.map((op) => op.id).join('|'),
+    () => operativosActivos.map((op) => op.id).sort().join('|'),
     [operativosActivos],
   )
 
@@ -152,7 +157,9 @@ export function BrigadistaDashboardPage({ perfil, enfoque }: BrigadistaDashboard
       }
     }
     const ids = idsOperativosActivos.split('|')
-    const mapaFallback = new Map(operativosActivos.map((op) => [op.id, op.prerregistros_count ?? 0]))
+    const mapaFallback = new Map(
+      operativosActivosRef.current.map((op) => [op.id, op.prerregistros_count ?? 0]),
+    )
     void Promise.all(
       ids.map(async (opId) => {
         const [docPre, conteo] = await Promise.all([
@@ -177,7 +184,7 @@ export function BrigadistaDashboardPage({ perfil, enfoque }: BrigadistaDashboard
     return () => {
       activo = false
     }
-  }, [idsOperativosActivos, perfil.uid, operativosActivos])
+  }, [idsOperativosActivos, perfil.uid])
 
   const asistenciaPorOperativo = useMemo(() => {
     const mapa = new Map<string, AsistenciaPersonal>()

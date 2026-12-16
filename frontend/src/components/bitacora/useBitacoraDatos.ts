@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ROLES_EN_TURNO } from '../../constants/catalogos'
-import type { AyudantiaActiva } from '../../lib/permisos'
+import { ayudantiaEfectiva, etapaEfectiva, type AyudantiaActiva } from '../../lib/permisos'
 import {
   escucharAsistenciasDeOperativo,
   escucharPerfilesOperativosParaBitacora,
@@ -53,7 +53,19 @@ export function useBitacoraDatos({
   const [usuarios, setUsuarios] = useState<Usuario[]>([])
   const [cargando, setCargando] = useState(true)
 
+  const etapaEncargado = etapaEfectiva(encargado)
+  const ayudantiaEncargado = ayudantiaEfectiva(encargado)
+  const claveAlcanceEncargado = `${encargado.uid}|${encargado.estatus}|${encargado.rol_sistema}|${etapaEncargado}|${ayudantiaEncargado}|${(encargado.grupos_a_cargo ?? []).join(',')}`
+
+  const encargadoRef = useRef(encargado)
+  const alErrorRef = useRef(alError)
   useEffect(() => {
+    encargadoRef.current = encargado
+    alErrorRef.current = alError
+  })
+
+  useEffect(() => {
+    const encargadoActual = encargadoRef.current
     const cancelarAsis = escucharAsistenciasDeOperativo(
       operativoId,
       (lista) => {
@@ -61,7 +73,7 @@ export function useBitacoraDatos({
         setCargando(false)
       },
       (err) => {
-        alError(mensajeDeError(err))
+        alErrorRef.current(mensajeDeError(err))
         setCargando(false)
       },
       ayJefe,
@@ -75,18 +87,18 @@ export function useBitacoraDatos({
     const cancelarEq = escucharEquiposDeOperativo(
       operativoId,
       setEquipos,
-      (err) => alError(mensajeDeError(err)),
+      (err) => alErrorRef.current(mensajeDeError(err)),
       ayJefe,
     )
     const cancelarPerfiles = escucharPerfilesOperativosParaBitacora(
-      encargado,
+      encargadoActual,
       (lista) => {
         setPerfilesOperativos(lista)
         setPerfilesCargados(true)
       },
       () => setPerfilesCargados(true),
     )
-    const cancelarUsr = escucharUsuariosParaBitacora(encargado, setUsuarios, () => undefined)
+    const cancelarUsr = escucharUsuariosParaBitacora(encargadoActual, setUsuarios, () => undefined)
 
     return () => {
       cancelarAsis()
@@ -95,7 +107,7 @@ export function useBitacoraDatos({
       cancelarPerfiles()
       cancelarUsr()
     }
-  }, [operativoId, encargado, ayJefe, alError])
+  }, [operativoId, ayJefe, claveAlcanceEncargado])
 
   const mapaUsuarios = useMemo(() => new Map(usuarios.map((u) => [u.uid, u])), [usuarios])
   const mapaPerfiles = useMemo(

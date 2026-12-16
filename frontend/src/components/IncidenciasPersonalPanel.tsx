@@ -9,7 +9,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import * as XLSX from 'xlsx'
 import { GRAVEDADES_INCIDENCIA, TIPOS_INCIDENCIA_PERSONAL } from '../constants/catalogos'
 import { useDirectorio } from '../context/DirectorioContext'
@@ -119,9 +119,14 @@ export function IncidenciasPersonalPanel({ actor }: IncidenciasPersonalPanelProp
   const [error, setError] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
 
+  const actorRef = useRef(actor)
+  useEffect(() => {
+    actorRef.current = actor
+  })
+
   useEffect(() => {
     const cOps = escucharOperativosActivos(setOperativos, (err) => setError(mensajeDeError(err)))
-    const cPers = escucharIncidenciasPersonalSegunRol(actor, setIncidenciasPers, (err) =>
+    const cPers = escucharIncidenciasPersonalSegunRol(actorRef.current, setIncidenciasPers, (err) =>
       setError(mensajeDeError(err)),
     )
     const cMat = escucharActasMaterialBupc(
@@ -139,7 +144,7 @@ export function IncidenciasPersonalPanel({ actor }: IncidenciasPersonalPanelProp
       cPers()
       cMat()
     }
-  }, [actor, ayJefe])
+  }, [actor.uid, actor.rol_sistema, actor.estatus, ayJefe])
 
   const actasMaterial = useMemo(() => {
     const mapa = new Map<string, EquipoTurno>()

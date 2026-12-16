@@ -15,7 +15,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AYUDANTIAS_ACTIVAS, ETAPAS_BRIGADISTA, ROLES } from '../constants/catalogos'
 import { normalizarNombrePropio } from '../lib/nombres'
 import {
@@ -160,6 +160,11 @@ export function ExpedienteUnificadoModal({
     return cancelar
   }, [pestana, usuario.uid])
 
+  const actorRef = useRef(actor)
+  useEffect(() => {
+    actorRef.current = actor
+  })
+
   useEffect(() => {
     if (pestana !== 'incidencias') return
     const manejarErr = (err: Parameters<typeof mensajeDeError>[0]) =>
@@ -168,7 +173,7 @@ export function ExpedienteUnificadoModal({
     const cPers = soyAdmin
       ? escucharIncidenciasPorUsuario(usuario.uid, setIncidenciasPers, manejarErr)
       : escucharIncidenciasPersonalSegunRol(
-          actor,
+          actorRef.current,
           (lista) => setIncidenciasPers(lista.filter((i) => i.usuario_uid === usuario.uid)),
           manejarErr,
         )
@@ -176,7 +181,7 @@ export function ExpedienteUnificadoModal({
       cMat()
       cPers()
     }
-  }, [pestana, usuario.uid, soyAdmin, actor, ayJefe])
+  }, [pestana, usuario.uid, soyAdmin, actor.uid, actor.rol_sistema, actor.estatus, ayJefe])
 
   const esEncargadoOpcionB = !soyAdmin && !ayJefe
   const etapasPermitidas = esEncargadoOpcionB
