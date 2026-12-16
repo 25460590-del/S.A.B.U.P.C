@@ -880,6 +880,8 @@ service cloud.firestore {
     function puedeTransferirPrestamo(d, changed) {
       return d.estado == 'Activo'
           && d.cierre_sin_checklist == false
+          && resource.data.equipo_turno_id == null
+          && resource.data.asistencia_id == null
           && changed.hasOnly(['responsable_tipo', 'responsable_uid',
                               'responsable_nombre', 'responsable_info',
                               'actualizado_por_uid', 'actualizado_en'])
@@ -962,7 +964,8 @@ service cloud.firestore {
           && d.id == prestamoId
           && !changed.hasAny(['id', 'activo_id', 'activo_codigo',
                               'activo_nombre', 'es_caja',
-                              'contexto_uso', 'fecha_salida',
+                              'contexto_uso', 'asistencia_id',
+                              'equipo_turno_id', 'fecha_salida',
                               'hora_salida_local', 'avala_uid',
                               'avala_nombre', 'creado_por_uid',
                               'checklist_salida', 'tipo_prestamo',
@@ -1617,6 +1620,71 @@ service cloud.firestore {
           );
     }
 
+    // -------------------------------------------------------------
+    // Helpers RFC-06B (Puente Candado Duro TESLA)
+    // -------------------------------------------------------------
+
+    function esEquipoOrigenTesla(d) {
+      return d.get('origen_sistema', '') == 'TESLA';
+    }
+
+    function camposOrigenTeslaValidos(d) {
+      return !('origen_sistema' in d)
+          ? (!('activo_tesla_id' in d) && !('prestamo_tesla_id' in d))
+          : (d.origen_sistema == 'TESLA'
+             && d.origen_material == 'BUPC_Asignado'
+             && 'activo_tesla_id' in d && cadena(d.activo_tesla_id, 1, 128)
+             && 'prestamo_tesla_id' in d && cadena(d.prestamo_tesla_id, 1, 128));
+    }
+
+    function presenteCoherenteEquipoTesla(pres, d) {
+      return pres.asistencia_id == d.asistencia_id
+          && (!('ayudantia_slot' in d) || d.ayudantia_slot == pres.ayudantia_slot);
+    }
+
+    function asistenciaCoherenteEquipoTesla(asis, asisAfter) {
+      return asis.hora_salida == null
+          && asisAfter.equipos_bupc_pendientes == asis.equipos_bupc_pendientes + 1;
+    }
+
+    function puedeCrearEquipoTurnoTesla(d) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      let presPath = /databases/$(database)/documents/operativos/$(d.operativo_id)/presentes/$(d.usuario_uid);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(d.asistencia_id);
+      return exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && esEquipoOrigenTesla(d)
+          && exists(presPath)
+          && presenteCoherenteEquipoTesla(get(presPath).data, d)
+          && exists(asisPath)
+          && existsAfter(asisPath)
+          && asistenciaCoherenteEquipoTesla(get(asisPath).data, getAfter(asisPath).data);
+    }
+
+    function puedeActualizarAsistenciaTeslaConPerfil(p) {
+      let prev = resource.data.equipos_bupc_pendientes;
+      let next = request.resource.data.equipos_bupc_pendientes;
+      return (esTeslaActivoDePerfil(p)
+              && (
+                (resource.data.hora_salida == null
+                 && (next == prev + 1 || (prev > 0 && next == prev - 1))
+                 && operativoNoFinalizado(resource.data.operativo_id))
+                || (esJefeTeslaDePerfil(p)
+                    && prev > 0
+                    && next == prev - 1)
+              ))
+          || (p.estatus == 'Activo'
+              && p.rol_sistema == 'Administrador'
+              && prev > 0
+              && next == prev - 1);
+    }
+
+    function puedeActualizarAsistenciaTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarAsistenciaTeslaConPerfil(get(uPath).data);
+    }
+
     function puedeActualizarAsistenciaPorRol() {
       let p = perfilPropio();
       let ay = ayudantiaDe(p);
@@ -1659,6 +1727,8 @@ service cloud.firestore {
             || (p.rol_sistema == 'Encargado'
                 && (!esJefeAyudantiaConAy(p, ay)
                     || resource.data.ayudantia_slot == ay))
+            || (esTeslaActivoDePerfil(p)
+                && esEquipoOrigenTesla(resource.data))
           );
     }
 
@@ -1692,6 +1762,57 @@ service cloud.firestore {
           && get(asisPath).data.usuario_uid == request.auth.uid
           && get(asisPath).data.operativo_id == d.operativo_id
           && get(asisPath).data.ayudantia_slot == ay;
+    }
+
+    function puedeActualizarEquipoTurnoTeslaConPerfil(p) {
+      let d = request.resource.data;
+      let changed = camposCambiados();
+      let camposGestion = ['estado_reporte', 'falla_reportada', 'devuelto',
+                           'devuelto_en', 'devuelto_por_uid', 'acta_incidencia',
+                           'actualizado_en'];
+      let esAdmin = p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esJefeTeslaDePerfil(p);
+      return p.estatus == 'Activo'
+          && !changed.hasAny(['id', 'asistencia_id', 'operativo_id', 'usuario_uid',
+                              'usuario_nombre', 'nombre_articulo', 'codigo_inventario',
+                              'origen_material', 'creado_por_uid', 'creado_en',
+                              'creado_por_nombre', 'operativo_nombre', 'cantidad',
+                              'ayudantia_slot', 'origen_sistema', 'activo_tesla_id',
+                              'prestamo_tesla_id'])
+          && resource.data.devuelto == false
+          && resource.data.acta_incidencia == null
+          && (
+            (operativoNoFinalizado(resource.data.operativo_id)
+             && (
+               (resource.data.usuario_uid == request.auth.uid
+                && changed.hasOnly(['estado_reporte', 'falla_reportada',
+                                    'actualizado_en'])
+                && d.estado_reporte in ['OK', 'Con_Falla'])
+               || ((esTesla || esAdmin)
+                   && changed.hasOnly(['devuelto', 'estado_reporte',
+                                       'devuelto_en', 'devuelto_por_uid',
+                                       'actualizado_en'])
+                   && d.devuelto == true
+                   && d.estado_reporte == 'Devuelto'
+                   && d.devuelto_en == request.time
+                   && d.devuelto_por_uid == request.auth.uid)
+               || ((esJefe || esAdmin)
+                   && changed.hasOnly(camposGestion)
+                   && d.estado_reporte == 'Incidencia'
+                   && d.acta_incidencia != null)
+             ))
+            || ((esJefe || esAdmin)
+                && changed.hasOnly(camposGestion)
+                && d.estado_reporte in ['Devuelto', 'Incidencia']
+                && (d.devuelto == true || d.acta_incidencia != null))
+          );
+    }
+
+    function puedeActualizarEquipoTurnoTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarEquipoTurnoTeslaConPerfil(get(uPath).data);
     }
 
     function puedeActualizarEquipoTurno() {
@@ -1737,6 +1858,9 @@ service cloud.firestore {
           && p.estatus == 'Activo'
           && (
             p.rol_sistema == 'Administrador'
+            || (esJefeTeslaDePerfil(p)
+                && exists(eqPath)
+                && esEquipoOrigenTesla(get(eqPath).data))
             || (p.rol_sistema == 'Encargado'
                 && (!esJefeAyudantiaConAy(p, ay)
                     || ((exists(eqPath) && 'ayudantia_slot' in get(eqPath).data)
@@ -2262,7 +2386,10 @@ service cloud.firestore {
           && d.keys().hasOnly(camposBase.concat(['creado_por_nombre',
                                                  'operativo_nombre',
                                                  'cantidad',
-                                                 'ayudantia_slot']))
+                                                 'ayudantia_slot',
+                                                 'origen_sistema',
+                                                 'activo_tesla_id',
+                                                 'prestamo_tesla_id']))
           && d.id == equipoId
           && cadena(d.asistencia_id, 1, 128)
           && cadena(d.operativo_id, 1, 128)
@@ -2286,7 +2413,8 @@ service cloud.firestore {
               || (d.cantidad is int && d.cantidad >= 1 && d.cantidad <= 99))
           && (!('ayudantia_slot' in d)
               || d.ayudantia_slot in ['Capacitación', 'Administración de Personal',
-                                      'Tesla', 'Socorros', 'Logística', 'Ninguna']);
+                                      'Tesla', 'Socorros', 'Logística', 'Ninguna'])
+          && camposOrigenTeslaValidos(d);
     }
 
     // -------------------------------------------------------------
@@ -2991,12 +3119,12 @@ service cloud.firestore {
           && esActivoTeslaValido(d, activoId);
     }
 
-    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update, RFC-06C).
+    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update, inline CEL, RFC-06C).
     function esPrestamoTeslaBaseValido(d, prestamoId) {
       return d.id == prestamoId
-          && cadena(d.activo_id, 1, 128)
-          && cadena(d.activo_codigo, 3, 40)
-          && cadena(d.activo_nombre, 1, 120)
+          && d.activo_id is string && d.activo_id.size() >= 1 && d.activo_id.size() <= 128
+          && d.activo_codigo is string && d.activo_codigo.size() >= 3 && d.activo_codigo.size() <= 40
+          && d.activo_nombre is string && d.activo_nombre.size() >= 1 && d.activo_nombre.size() <= 120
           && d.es_caja is bool
           && d.tipo_prestamo in ['mostrador', 'radio']
           && d.cantidad_prestada is int
@@ -3007,21 +3135,22 @@ service cloud.firestore {
           && d.accesorios_extra.size() <= 10
           && d.contexto_uso in ['Operativo', 'Guardia', 'Practica',
                                 'Mantenimiento', 'Externo']
-          && cadenaONull(d.evento_id, 1, 128)
-          && cadenaONull(d.operativo_id, 1, 128)
-          && cadena(d.responsable_nombre, 1, 160)
-          && cadenaMax(d.responsable_info, 200)
-          && ((d.responsable_tipo == 'BUPC' && cadenaONull(d.responsable_uid, 1, 128))
+          && (d.evento_id == null || (d.evento_id is string && d.evento_id.size() >= 1 && d.evento_id.size() <= 128))
+          && (d.operativo_id == null || (d.operativo_id is string && d.operativo_id.size() >= 1 && d.operativo_id.size() <= 128))
+          && d.responsable_nombre is string && d.responsable_nombre.size() >= 1 && d.responsable_nombre.size() <= 160
+          && d.responsable_info is string && d.responsable_info.size() <= 200
+          && ((d.responsable_tipo == 'BUPC'
+               && (d.responsable_uid == null || (d.responsable_uid is string && d.responsable_uid.size() >= 1 && d.responsable_uid.size() <= 128)))
               || (d.responsable_tipo == 'Externo'
                   && d.responsable_uid == null
                   && d.responsable_info.size() >= 3))
-          && cadena(d.avala_nombre, 1, 160)
-          && cadena(d.hora_salida_local, 10, 20)
-          && cadenaONull(d.fecha_vencimiento_local, 10, 20)
-          && cadenaMax(d.motivo, 300)
-          && cadenaMax(d.regreso_observaciones, 500)
-          && cadenaONull(d.regreso_media_id, 1, 128)
-          && esExtrasValido(d.extras);
+          && d.avala_nombre is string && d.avala_nombre.size() >= 1 && d.avala_nombre.size() <= 160
+          && d.hora_salida_local is string && d.hora_salida_local.size() >= 10 && d.hora_salida_local.size() <= 20
+          && (d.fecha_vencimiento_local == null || (d.fecha_vencimiento_local is string && d.fecha_vencimiento_local.size() >= 10 && d.fecha_vencimiento_local.size() <= 20))
+          && d.motivo is string && d.motivo.size() <= 300
+          && d.regreso_observaciones is string && d.regreso_observaciones.size() <= 500
+          && (d.regreso_media_id == null || (d.regreso_media_id is string && d.regreso_media_id.size() >= 1 && d.regreso_media_id.size() <= 128))
+          && d.extras is map && d.extras.keys().size() <= 20;
     }
 
     // Validador ligero de campos mutables para update de tesla_prestamos (inline CEL, RFC-06C).
@@ -3076,6 +3205,21 @@ service cloud.firestore {
           || (p.estatus == 'Activo' && p.rol_sistema == 'Administrador');
     }
 
+    function equipoTurnoDataVinculado(eqAfter, prestamoId, d) {
+      return eqAfter.prestamo_tesla_id == prestamoId
+          && eqAfter.asistencia_id == d.asistencia_id
+          && eqAfter.operativo_id == d.operativo_id
+          && eqAfter.activo_tesla_id == d.activo_id
+          && eqAfter.usuario_uid == d.responsable_uid;
+    }
+
+    // Verifica coherencia post-batch del equipo_turno vinculado a un préstamo TESLA (1 sola llamada getAfter).
+    function equipoTurnoAfterVinculado(d, prestamoId) {
+      let eqPath = /databases/$(database)/documents/equipos_turno/$(d.equipo_turno_id);
+      return existsAfter(eqPath)
+          && equipoTurnoDataVinculado(getAfter(eqPath).data, prestamoId, d);
+    }
+
     // Alta atómica optimizada de tesla_prestamos/{prestamoId} (1 lectura de perfil, 38 campos, RFC-06C).
     function puedeCrearPrestamo(d, prestamoId) {
       let camposCreate38 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
@@ -3107,6 +3251,50 @@ service cloud.firestore {
           && d.recibido_por_nombre == null
           && d.asistencia_id == null
           && d.equipo_turno_id == null
+          && d.avala_uid == request.auth.uid
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.fecha_salida == request.time
+          && d.actualizado_en == request.time
+          && esChecklistSalidaValido(d.checklist_salida)
+          && esPrestamoTeslaBaseValido(d, prestamoId)
+          && activoAfterConPrestamo(d.activo_id, prestamoId, d.cantidad_prestada);
+    }
+
+    // Alta atómica de tesla_prestamos/{prestamoId} vinculado a Candado Duro (RFC-06B).
+    function puedeCrearPrestamoConCandado(d, prestamoId) {
+      let camposCreate38 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                            'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                            'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                            'responsable_uid', 'responsable_nombre', 'responsable_info',
+                            'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                            'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                            'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                            'regreso_observaciones', 'regreso_media_id',
+                            'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                            'creado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                            'checklist_salida', 'tipo_prestamo', 'cantidad_prestada',
+                            'cantidad_devuelta', 'cantidad_danada', 'accesorios_extra'];
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && d.size() == 38
+          && d.keys().hasAll(camposCreate38)
+          && d.estado == 'Activo'
+          && d.cantidad_devuelta == 0
+          && d.cantidad_danada == 0
+          && d.fecha_regreso == null
+          && d.cierre_sin_checklist == false
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() == 0
+          && d.recibido_por_uid == null
+          && d.recibido_por_nombre == null
+          && d.responsable_tipo == 'BUPC'
+          && d.asistencia_id is string && d.asistencia_id.size() >= 1 && d.asistencia_id.size() <= 128
+          && d.equipo_turno_id is string && d.equipo_turno_id.size() >= 1 && d.equipo_turno_id.size() <= 128
+          && d.operativo_id is string
+          && equipoTurnoAfterVinculado(d, prestamoId)
           && d.avala_uid == request.auth.uid
           && d.creado_por_uid == request.auth.uid
           && d.actualizado_por_uid == request.auth.uid
@@ -3545,7 +3733,8 @@ service cloud.firestore {
         // propio titular Activo, Admin Activo, Encargado sin ayudantía Activo o
         // Jefe de Ayudantía Activo sobre su propia ayudantía.
         allow get: if (esPropietario(uid) && esActivo())
-                   || puedeLeerPresentePorTercero();
+                   || puedeLeerPresentePorTercero()
+                   || esTeslaActivo();
 
         allow list: if false;
 
@@ -3651,6 +3840,15 @@ service cloud.firestore {
                     && candadoPresenteSalidaLiberado(asistenciaId)
                     && puedeActualizarAsistenciaPorRol();
 
+      // Cláusula independiente RFC-06B (Puente Candado Duro TESLA): actualiza únicamente
+      // equipos_bupc_pendientes (+1 / -1) y actualizado_en sin modificar hora_salida.
+      allow update: if isSignedIn()
+                    && request.resource.data.actualizado_en == request.time
+                    && camposCambiados().hasOnly(['equipos_bupc_pendientes', 'actualizado_en'])
+                    && request.resource.data.equipos_bupc_pendientes is int
+                    && request.resource.data.equipos_bupc_pendientes >= 0
+                    && puedeActualizarAsistenciaTesla();
+
       // Nunca se eliminan registros de asistencia.
       allow delete: if false;
     }
@@ -3665,10 +3863,11 @@ service cloud.firestore {
       // estrictamente a resource.data.ayudantia_slot == ay.
       allow get, list: if puedeLeerEquipoTurno();
 
-      // Alta unificada mientras el operativo permanezca Activo:
+      // Alta no-TESLA mientras el operativo permanezca Activo:
       // Admin / Encargado sin ayudantía / Jefe de Ayudantía (solo asistencias de
       // su ayudantía) o brigadista Activo (solo Material Propio anti-suplantación).
       allow create: if isSignedIn()
+                    && !esEquipoOrigenTesla(request.resource.data)
                     && operativoNoFinalizado(request.resource.data.operativo_id)
                     && esEquipoTurnoValido(request.resource.data, equipoId)
                     && request.resource.data.devuelto == false
@@ -3679,16 +3878,38 @@ service cloud.firestore {
                     && (puedeGestionarEquipoComoEncargadoOAdmin(request.resource.data.asistencia_id)
                         || puedeCrearEquipoPropio(request.resource.data));
 
-      // Actualización unificada:
+      // Alta TESLA (RFC-06B): préstamo vinculado al Candado Duro de Salida.
+      allow create: if isSignedIn()
+                    && esEquipoOrigenTesla(request.resource.data)
+                    && operativoNoFinalizado(request.resource.data.operativo_id)
+                    && request.resource.data.devuelto == false
+                    && request.resource.data.acta_incidencia == null
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && puedeCrearEquipoTurnoTesla(request.resource.data);
+
+      // Actualización no-TESLA:
       // (a) Operativo Activo: Admin / Encargado sin ayudantía / Jefe de Ayudantía
       //     (solo asistencias de su ayudantía), o brigadista Activo (OK / Con_Falla).
       // (b) Válvula de escape exclusiva para Administrador Activo en operativos
       //     cerrados ('Finalizado' | 'Cancelado'): solo 'BUPC_Asignado' hacia
       //     'Devuelto' o 'Incidencia' con devuelto == true o acta_incidencia != null.
       allow update: if isSignedIn()
+                    && !esEquipoOrigenTesla(resource.data)
+                    && !('origen_sistema' in request.resource.data)
                     && request.resource.data.actualizado_en == request.time
                     && esEquipoTurnoValido(request.resource.data, equipoId)
                     && puedeActualizarEquipoTurno();
+
+      // Actualización TESLA (RFC-06B): falla por dueño, devolución S.T.B.U.P.C.,
+      // Acta de Incidencia (D2) o cierre en operativo cerrado (D4).
+      allow update: if isSignedIn()
+                    && esEquipoOrigenTesla(resource.data)
+                    && request.resource.data.actualizado_en == request.time
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && puedeActualizarEquipoTurnoTesla();
 
       // Nunca se eliminan registros de equipo en turno.
       allow delete: if false;
@@ -3713,6 +3934,13 @@ service cloud.firestore {
                     && (esAdminActivo()
                         || operativoNoFinalizado(request.resource.data.operativo_id))
                     && esEvidenciaEquipoValida(request.resource.data, evidenciaId);
+
+      // Alta TESLA (RFC-06B): Jefe Tesla Activo sobre equipos de origen TESLA (D2 y D4).
+      allow create: if isSignedIn()
+                    && esEvidenciaEquipoValida(request.resource.data, evidenciaId)
+                    && esJefeTesla()
+                    && exists(/databases/$(database)/documents/equipos_turno/$(request.resource.data.equipo_id))
+                    && esEquipoOrigenTesla(get(/databases/$(database)/documents/equipos_turno/$(request.resource.data.equipo_id)).data);
 
       // Inmutable: nunca se edita ni se elimina.
       allow update, delete: if false;
@@ -4265,10 +4493,15 @@ service cloud.firestore {
       // Lectura y listado: integrante Tesla Activo o Administrador Activo.
       allow get, list: if esTeslaActivo() || esAdminActivo();
 
-      // Alta atómica: Tesla Activo o Administrador Activo, 38 campos exactos, estado inicial 'Activo',
-      // desacoplado de candado operativo (asistencia_id/equipo_turno_id == null)
-      // y coherente con el activo (caja/equipo o lote) en el mismo batch.
-      allow create: if puedeCrearPrestamo(request.resource.data, prestamoId);
+      // Alta atómica sin candado operativo (asistencia_id/equipo_turno_id == null).
+      allow create: if request.resource.data.asistencia_id == null
+                    && request.resource.data.equipo_turno_id == null
+                    && puedeCrearPrestamo(request.resource.data, prestamoId);
+
+      // Alta atómica vinculada al Candado Duro de Salida (RFC-06B).
+      allow create: if request.resource.data.asistencia_id != null
+                    && request.resource.data.equipo_turno_id != null
+                    && puedeCrearPrestamoConCandado(request.resource.data, prestamoId);
 
       // Actualización únicamente mientras el préstamo permanezca 'Activo':
       // (a) Transferencia de responsable;

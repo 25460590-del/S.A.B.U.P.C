@@ -293,6 +293,10 @@ export interface EquipoTurno {
   creado_por_nombre?: string
   creado_en: Timestamp
   actualizado_en: Timestamp
+  /** Origen del puente de Inventario TESLA (RFC-06B). Ausente en equipos legados S.A.B.U.P.C. */
+  origen_sistema?: 'TESLA'
+  activo_tesla_id?: string
+  prestamo_tesla_id?: string
   /** Solo estado en memoria del cliente (desde `snap.metadata.hasPendingWrites`). */
   sync_status?: 'sincronizado' | 'pendiente'
 }

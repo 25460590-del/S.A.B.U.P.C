@@ -2,10 +2,18 @@ import { CheckCircle2, CloudOff, LogOut, PackagePlus, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { EQUIPO_BUPC_SUGERIDO } from '../../constants/catalogos'
 import { normalizarNombrePropio } from '../../lib/nombres'
-import type { AsistenciaPersonal, EquipoTurno } from '../../types'
+import {
+  esEquipoOrigenTesla,
+  MENSAJE_LIBERACION_EXCLUSIVA_TESLA,
+  puedeDevolverEquipoEnSabupc,
+  puedeLevantarActaEquipo,
+} from '../../lib/permisosEquipoTesla'
+import type { AsistenciaPersonal, EquipoTurno, EstatusOperativo, Usuario } from '../../types'
 import { formatearHoraCorta } from './helpers'
 
 interface ModalMaterialBitacoraProps {
+  encargado: Usuario
+  estadoOperativo?: EstatusOperativo
   asistencia: AsistenciaPersonal
   equiposBupc: EquipoTurno[]
   equiposPropios: EquipoTurno[]
@@ -27,6 +35,8 @@ interface ModalMaterialBitacoraProps {
 }
 
 export function ModalMaterialBitacora({
+  encargado,
+  estadoOperativo,
   asistencia,
   equiposBupc,
   equiposPropios,
@@ -48,13 +58,16 @@ export function ModalMaterialBitacora({
 }: ModalMaterialBitacoraProps) {
   const [confirmandoCierreRapido, setConfirmandoCierreRapido] = useState(false)
 
+  const estadoOpEfectivo: EstatusOperativo = estadoOperativo ?? (esFinalizado ? 'Finalizado' : 'Activo')
   const pendientesBupc = equiposBupc.filter(
     (eq) => eq.origen_material === 'BUPC_Asignado' && !eq.devuelto && eq.acta_incidencia === null,
   )
+  const hayPendienteTesla = pendientesBupc.some(esEquipoOrigenTesla)
   const puedeRecibirYCerrar =
     !esFinalizado &&
     asistencia.hora_salida === null &&
     pendientesBupc.length > 0 &&
+    !hayPendienteTesla &&
     Boolean(alRecibirTodosYCerrarSalida)
   const cerrandoLote = ocupadoId === `cerrar-mat-${asistencia.id}`
 
@@ -233,15 +246,25 @@ export function ModalMaterialBitacora({
                 {equiposBupc.map((eq) => {
                   const pendiente = !eq.devuelto && eq.acta_incidencia === null
                   const cant = eq.cantidad ?? 1
+                  const esTesla = esEquipoOrigenTesla(eq)
+                  const puedeDevolver = puedeDevolverEquipoEnSabupc(encargado, eq, estadoOpEfectivo)
+                  const puedeActa = puedeLevantarActaEquipo(encargado, eq, estadoOpEfectivo)
                   return (
                     <div key={eq.id} className="flex flex-col gap-2 p-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="text-xs font-bold text-tinta dark:text-noche-tinta">
-                            {cant > 1 ? `${cant}× ` : ''}
-                            {eq.nombre_articulo}
-                            {eq.codigo_inventario ? ` (${eq.codigo_inventario})` : ''}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-xs font-bold text-tinta dark:text-noche-tinta">
+                              {cant > 1 ? `${cant}× ` : ''}
+                              {eq.nombre_articulo}
+                              {eq.codigo_inventario ? ` (${eq.codigo_inventario})` : ''}
+                            </p>
+                            {esTesla && (
+                              <span className="rounded bg-udec px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                                TESLA
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-tinta-suave dark:text-noche-tinta-suave">
                             Entregado: {formatearHoraCorta(eq.creado_en?.toMillis())}
                             {eq.creado_por_nombre ? ` · Por ${eq.creado_por_nombre}` : ''}
@@ -279,24 +302,43 @@ export function ModalMaterialBitacora({
                         </div>
                       </div>
 
-                      {pendiente && !esFinalizado && (
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={ocupadoId === eq.id || cerrandoLote}
-                            onClick={() => alDevolverOk(eq)}
-                            className="min-h-10 cursor-pointer rounded-lg border border-activo bg-activo-suave px-3 text-xs font-bold text-activo-texto hover:bg-activo-hover disabled:opacity-50 dark:border-activo-claro dark:bg-noche-tarjeta dark:text-activo-claro"
-                          >
-                            Devolver OK
-                          </button>
-                          <button
-                            type="button"
-                            disabled={ocupadoId === eq.id || cerrandoLote}
-                            onClick={() => alAbrirIncidencia(eq)}
-                            className="min-h-10 cursor-pointer rounded-lg border border-alerta bg-tarjeta px-3 text-xs font-bold text-alerta hover:bg-alerta-suave disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
-                          >
-                            Acta de Incidencia
-                          </button>
+                      {pendiente && esTesla && !puedeDevolver && !puedeActa && (
+                        <p className="text-[11px] font-semibold text-tinta-suave dark:text-noche-tinta-suave">
+                          {MENSAJE_LIBERACION_EXCLUSIVA_TESLA}
+                        </p>
+                      )}
+
+                      {pendiente && (puedeDevolver || puedeActa) && (
+                        <div className="flex flex-col gap-1.5">
+                          {esTesla && (
+                            <p className="text-[11px] font-medium text-tinta-suave dark:text-noche-tinta-suave">
+                              {esFinalizado
+                                ? 'Operativo finalizado · Liberación de emergencia TESLA.'
+                                : 'Devolución regular desde S.T.B.U.P.C.'}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            {puedeDevolver && (
+                              <button
+                                type="button"
+                                disabled={ocupadoId === eq.id || cerrandoLote}
+                                onClick={() => alDevolverOk(eq)}
+                                className="min-h-10 cursor-pointer rounded-lg border border-activo bg-activo-suave px-3 text-xs font-bold text-activo-texto hover:bg-activo-hover disabled:opacity-50 dark:border-activo-claro dark:bg-noche-tarjeta dark:text-activo-claro"
+                              >
+                                Devolver OK
+                              </button>
+                            )}
+                            {puedeActa && (
+                              <button
+                                type="button"
+                                disabled={ocupadoId === eq.id || cerrandoLote}
+                                onClick={() => alAbrirIncidencia(eq)}
+                                className="min-h-10 cursor-pointer rounded-lg border border-alerta bg-tarjeta px-3 text-xs font-bold text-alerta hover:bg-alerta-suave disabled:opacity-50 dark:bg-noche-rojo-suave dark:text-noche-rojo-texto"
+                              >
+                                Acta de Incidencia
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
