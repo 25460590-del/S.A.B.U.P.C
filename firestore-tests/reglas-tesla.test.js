@@ -5983,3 +5983,928 @@ describe('RFC-06B · Puente Candado Duro TESLA', () => {
     await assertSucceeds(b.commit());
   });
 });
+
+// -----------------------------------------------------------------------------
+// Suite RFC-07 v1.1 · Maquinaria y Vehículos (34 casos)
+// -----------------------------------------------------------------------------
+
+function unidadMaquinariaBase(unidadId, extra = {}) {
+  return {
+    id: unidadId,
+    codigo_corto: 'VEH-01',
+    nombre: 'Camioneta BUPC 01',
+    tipo: 'Vehiculo',
+    fuente_energia: 'Gasolina',
+    placas_o_serie: 'COL-123-A',
+    ayudantia_responsable: 'Tesla',
+    activo_inventario_id: null,
+    estado: 'Operativa',
+    uso_activo: null,
+    ultimo_uso_id: null,
+    combustible_actual: 6,
+    usa_aceite: true,
+    aceite_actual: 'Alto',
+    usa_horometro: true,
+    horometro_actual: 120,
+    umbral_mant_horas: 50,
+    ultimo_mant_horas: 100,
+    usa_odometro: true,
+    km_actual: 15000,
+    umbral_mant_km: 5000,
+    ultimo_mant_km: 12000,
+    umbral_encendido_dias: 7,
+    ultimo_encendido_en: null,
+    checklist_base: [
+      { id: 'aceite', etiqueta: 'Nivel de aceite', critico: true },
+      { id: 'llantas', etiqueta: 'Presión de llantas', critico: false },
+    ],
+    notas: '',
+    extras: {},
+    creado_por_uid: 'uJefeTesla',
+    creado_en: serverTimestamp(),
+    actualizado_por_uid: 'uJefeTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function usoActivoResumenMaq(usoId, extra = {}) {
+  return {
+    uso_id: usoId,
+    responsable_uid: 'uBrigTesla',
+    responsable_nombre: 'Brigadista Tesla',
+    inicio_local: '2026-12-17 09:00',
+    horometro_entrada: 120,
+    km_entrada: 15000,
+    ...extra,
+  };
+}
+
+function usoMaquinariaBase(usoId, unidadId, extra = {}) {
+  return {
+    id: usoId,
+    unidad_id: unidadId,
+    unidad_nombre: 'Camioneta BUPC 01',
+    operativo_id: null,
+    operativo_nombre: null,
+    lugar_uso: 'Base Central BUPC',
+    funcion: 'Operativo',
+    responsable_uid: 'uBrigTesla',
+    responsable_nombre: 'Brigadista Tesla',
+    estado: 'En_uso',
+    proposito: 'Traslado de equipo de comunicaciones',
+    inicio_local: '2026-12-17 09:00',
+    inicio_en: serverTimestamp(),
+    fin_local: null,
+    fin_en: null,
+    duracion_minutos: null,
+    horometro_entrada: 120,
+    horometro_salida: null,
+    km_entrada: 15000,
+    km_salida: null,
+    combustible_entrada: 6,
+    combustible_salida: null,
+    carga_combustible_litros: null,
+    aceite_entrada: 'Alto',
+    aceite_salida: null,
+    checklist_previo: [{ etiqueta: 'Nivel de aceite', estado: 'OK', nota: '' }],
+    observaciones: '',
+    falla_reportada: false,
+    falla_critica: false,
+    mantenimiento_generado_id: null,
+    extras: {},
+    creado_por_uid: 'uBrigTesla',
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+function mantMaquinariaBase(mantId, unidadId, extra = {}) {
+  return {
+    id: mantId,
+    unidad_id: unidadId,
+    unidad_nombre: 'Camioneta BUPC 01',
+    uso_origen_id: null,
+    tipo: 'Correctivo',
+    critico: true,
+    estado: 'Abierto',
+    descripcion: 'Fuga en línea de combustible detectada en revisión',
+    resolucion: '',
+    horometro_registro: 120,
+    km_registro: 15000,
+    fotos_media_ids: [],
+    reportado_por_uid: 'uBrigTesla',
+    reportado_por_nombre: 'Brigadista Tesla',
+    creado_en: serverTimestamp(),
+    cerrado_por_uid: null,
+    cerrado_en: null,
+    extras: {},
+    actualizado_por_uid: 'uBrigTesla',
+    actualizado_en: serverTimestamp(),
+    ...extra,
+  };
+}
+
+const ULTIMO_ENCENDIDO_BASE = Timestamp.fromDate(new Date('2026-12-10T10:00:00Z'));
+
+async function sembrarRfc07() {
+  const ahora = Timestamp.now();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+
+    await setDoc(
+      doc(f, 'usuarios/uOpRadioSocorros'),
+      usuarioBase('uOpRadioSocorros', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Socorros',
+        ayudantia_slot: 'Socorros',
+        estatus: 'Activo',
+        autorizado_radio: true,
+        clave_radio: 'SOC-10',
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'usuarios/uBrigTesla2'),
+      usuarioBase('uBrigTesla2', {
+        rol_sistema: 'Brigadista',
+        etapa: 'Grupo Operativo',
+        ayudantia: 'Tesla',
+        ayudantia_slot: 'Tesla',
+        estatus: 'Activo',
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_unidades/maqOp1'),
+      unidadMaquinariaBase('maqOp1', {
+        ultimo_encendido_en: ULTIMO_ENCENDIDO_BASE,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_unidades/maqEnUso1'),
+      unidadMaquinariaBase('maqEnUso1', {
+        codigo_corto: 'PLT-02',
+        nombre: 'Planta de Luz 02',
+        tipo: 'Planta_luz',
+        estado: 'En_uso',
+        uso_activo: usoActivoResumenMaq('usoAct1'),
+        ultimo_encendido_en: ULTIMO_ENCENDIDO_BASE,
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_usos/usoAct1'),
+      usoMaquinariaBase('usoAct1', 'maqEnUso1', {
+        unidad_nombre: 'Planta de Luz 02',
+        inicio_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_unidades/maqFuera1'),
+      unidadMaquinariaBase('maqFuera1', {
+        codigo_corto: 'MB-03',
+        nombre: 'Motobomba 03',
+        tipo: 'Motobomba',
+        estado: 'Fuera_de_servicio',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_usos/usoFin1'),
+      usoMaquinariaBase('usoFin1', 'maqOp1', {
+        estado: 'Finalizado',
+        inicio_en: ahora,
+        fin_local: '2026-12-17 09:30',
+        fin_en: ahora,
+        duracion_minutos: 30,
+        horometro_salida: 120.5,
+        km_salida: 15012,
+        combustible_salida: 5,
+        aceite_salida: 'Alto',
+        actualizado_en: ahora,
+      }),
+    );
+
+    await setDoc(
+      doc(f, 'maquinaria_mantenimientos/mantAb1'),
+      mantMaquinariaBase('mantAb1', 'maqFuera1', {
+        unidad_nombre: 'Motobomba 03',
+        creado_en: ahora,
+        actualizado_en: ahora,
+      }),
+    );
+  });
+}
+
+describe('RFC-07 v1.1 · Maquinaria y Vehículos', () => {
+  beforeEach(async () => {
+    await sembrarRfc07();
+  });
+
+  // ── Unidades (9) ───────────────────────────────────────────────────────────
+
+  test('R07-01: Jefe crea vehículo Operativa (Gasolina, usa_aceite: true, umbral_encendido_dias: 7)', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'maquinaria_unidades/maqVehNueva'),
+        unidadMaquinariaBase('maqVehNueva', {
+          fuente_energia: 'Gasolina',
+          usa_aceite: true,
+          umbral_encendido_dias: 7,
+        }),
+      ),
+    );
+  });
+
+  test('R07-02: Brigadista intenta crear unidad falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'maquinaria_unidades/maqBrigFail'),
+        unidadMaquinariaBase('maqBrigFail', {
+          creado_por_uid: 'uBrigTesla',
+          actualizado_por_uid: 'uBrigTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R07-03: uOpRadioSocorros (externo) falla al leer maquinaria_unidades', async () => {
+    const f = db('uOpRadioSocorros');
+    await assertFails(getDoc(doc(f, 'maquinaria_unidades/maqOp1')));
+    await assertFails(getDocs(collection(f, 'maquinaria_unidades')));
+  });
+
+  test('R07-04: Jefe edita umbrales (umbral_mant_horas, umbral_encendido_dias, fuente_energia)', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_unidades/maqOp1'), {
+        umbral_mant_horas: 100,
+        umbral_encendido_dias: 14,
+        fuente_energia: 'Diesel',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-05: Poner estado En_uso con uso_activo null falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_unidades/maqOp1'), {
+        estado: 'En_uso',
+        uso_activo: null,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-06: Brigadista intenta poner unidad en Baja falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'maquinaria_unidades/maqOp1'), {
+        estado: 'Baja',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-07: Brigadista intenta pasar de Fuera_de_servicio a Operativa falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'maquinaria_unidades/maqFuera1'), {
+        estado: 'Operativa',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-08: Jefe rehabilita Fuera_de_servicio -> Operativa', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_unidades/maqFuera1'), {
+        estado: 'Operativa',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-09: Admin intenta delete unidad falla', async () => {
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'maquinaria_unidades/maqOp1')));
+  });
+
+  // ── Usos, arranque rápido y sin bloqueo de certificación (17) ──────────────
+
+  test('R07-10: Brigadista inicia uso en unidad Operativa sin lista de operadores en tx de 2 docs', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(doc(f, 'maquinaria_usos/usoIni1'), usoMaquinariaBase('usoIni1', 'maqOp1'));
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'En_uso',
+      uso_activo: usoActivoResumenMaq('usoIni1'),
+      combustible_actual: 6,
+      aceite_actual: 'Alto',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-11: Segundo brigadista intenta iniciar uso sobre unidad ya En_uso falla', async () => {
+    const f = db('uBrigTesla2');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoChoque1'),
+      usoMaquinariaBase('usoChoque1', 'maqEnUso1', {
+        responsable_uid: 'uBrigTesla2',
+        creado_por_uid: 'uBrigTesla2',
+        actualizado_por_uid: 'uBrigTesla2',
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'En_uso',
+      uso_activo: usoActivoResumenMaq('usoChoque1', { responsable_uid: 'uBrigTesla2' }),
+      actualizado_por_uid: 'uBrigTesla2',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R07-12: Brigadista finaliza su uso con horometro_salida >= entrada, aceite_salida, duracion_minutos y ultimo_uso_id', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 11:00',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 120,
+      horometro_salida: 122,
+      km_salida: 15025,
+      combustible_salida: 5,
+      aceite_salida: 'Medio',
+      observaciones: 'Operación normal',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 122,
+      km_actual: 15025,
+      combustible_actual: 5,
+      aceite_actual: 'Medio',
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-13: Finalizar con horometro_salida < horometro_entrada falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 10:00',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 60,
+      horometro_salida: 115,
+      km_salida: 15010,
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 115,
+      km_actual: 15010,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R07-14: Finalizar con km_salida < km_entrada falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 10:00',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 60,
+      horometro_salida: 121,
+      km_salida: 14990,
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 121,
+      km_actual: 14990,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R07-15: Otro brigadista intenta cerrar uso ajeno falla', async () => {
+    const f = db('uBrigTesla2');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 10:00',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 60,
+      horometro_salida: 121,
+      km_salida: 15010,
+      actualizado_por_uid: 'uBrigTesla2',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 121,
+      km_actual: 15010,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla2',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R07-16: Jefe cierra uso ajeno olvidado', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 12:00',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 180,
+      horometro_salida: 123,
+      km_salida: 15030,
+      observaciones: 'Cierre administrativo por Jefe Tesla',
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 123,
+      km_actual: 15030,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-17: Finalizar con falla_critica: true pasando unidad a Fuera_de_servicio + creando mantenimiento en tx de 3 docs', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 10:15',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 75,
+      horometro_salida: 121,
+      km_salida: 15005,
+      falla_reportada: true,
+      falla_critica: true,
+      mantenimiento_generado_id: 'mantFalla1',
+      observaciones: 'Sobrecalentamiento severo',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Fuera_de_servicio',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 121,
+      km_actual: 15005,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'maquinaria_mantenimientos/mantFalla1'),
+      mantMaquinariaBase('mantFalla1', 'maqEnUso1', {
+        unidad_nombre: 'Planta de Luz 02',
+        uso_origen_id: 'usoAct1',
+        critico: true,
+        descripcion: 'Sobrecalentamiento severo al cerrar turno',
+      }),
+    );
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-18: Finalizar con falla_critica: true intentando dejar unidad Operativa falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_usos/usoAct1'), {
+      estado: 'Finalizado',
+      fin_local: '2026-12-17 10:15',
+      fin_en: serverTimestamp(),
+      duracion_minutos: 75,
+      horometro_salida: 121,
+      km_salida: 15005,
+      falla_reportada: true,
+      falla_critica: true,
+      mantenimiento_generado_id: 'mantFallaBad',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoAct1',
+      horometro_actual: 121,
+      km_actual: 15005,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'maquinaria_mantenimientos/mantFallaBad'),
+      mantMaquinariaBase('mantFallaBad', 'maqEnUso1', {
+        unidad_nombre: 'Planta de Luz 02',
+        uso_origen_id: 'usoAct1',
+        critico: true,
+      }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R07-19: Editar uso ya Finalizado falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_usos/usoFin1'), {
+        observaciones: 'Intento de edición posterior',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-20: delete uso falla', async () => {
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'maquinaria_usos/usoFin1')));
+  });
+
+  test('R07-21 (N1): uBrigTesla registra arranque rápido en 1 paso actualizando ultimo_encendido_en y ultimo_uso_id en tx de 2 docs', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoArranque1'),
+      usoMaquinariaBase('usoArranque1', 'maqOp1', {
+        funcion: 'Mantenimiento',
+        lugar_uso: 'Patio Base BUPC',
+        estado: 'Finalizado',
+        proposito: 'Arranque preventivo semanal',
+        fin_local: '2026-12-17 09:04',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 4,
+        horometro_entrada: 120,
+        horometro_salida: 120.1,
+        km_entrada: 15000,
+        km_salida: 15000,
+        combustible_entrada: 6,
+        combustible_salida: 6,
+        aceite_entrada: 'Alto',
+        aceite_salida: 'Alto',
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Operativa',
+      ultimo_uso_id: 'usoArranque1',
+      horometro_actual: 120.1,
+      km_actual: 15000,
+      combustible_actual: 6,
+      aceite_actual: 'Alto',
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-22 (N2): uBrigTesla registra arranque fallido (duracion_minutos: 0) sin alterar ultimo_encendido_en y falla si intenta actualizarlo', async () => {
+    const f = db('uBrigTesla');
+
+    // Caso A: intenta actualizar ultimo_encendido_en con duracion_minutos: 0 -> falla
+    const bFail = writeBatch(f);
+    bFail.set(
+      doc(f, 'maquinaria_usos/usoArrFailBad'),
+      usoMaquinariaBase('usoArrFailBad', 'maqOp1', {
+        funcion: 'Mantenimiento',
+        estado: 'Finalizado',
+        fin_local: '2026-12-17 09:00',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 0,
+        horometro_salida: 120,
+        km_salida: 15000,
+        combustible_salida: 6,
+        aceite_salida: 'Alto',
+        falla_reportada: true,
+        falla_critica: true,
+        mantenimiento_generado_id: 'mantArrFailBad',
+      }),
+    );
+    bFail.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Fuera_de_servicio',
+      ultimo_uso_id: 'usoArrFailBad',
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bFail.set(
+      doc(f, 'maquinaria_mantenimientos/mantArrFailBad'),
+      mantMaquinariaBase('mantArrFailBad', 'maqOp1', {
+        uso_origen_id: 'usoArrFailBad',
+        descripcion: 'No encendió la unidad en prueba preventiva',
+      }),
+    );
+    await assertFails(bFail.commit());
+
+    // Caso B: conserva ultimo_encendido_en intacto -> pasa en tx de 3 docs
+    const bOk = writeBatch(f);
+    bOk.set(
+      doc(f, 'maquinaria_usos/usoArrFailOk'),
+      usoMaquinariaBase('usoArrFailOk', 'maqOp1', {
+        funcion: 'Mantenimiento',
+        estado: 'Finalizado',
+        fin_local: '2026-12-17 09:00',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 0,
+        horometro_salida: 120,
+        km_salida: 15000,
+        combustible_salida: 6,
+        aceite_salida: 'Alto',
+        falla_reportada: true,
+        falla_critica: true,
+        mantenimiento_generado_id: 'mantArrFailOk',
+      }),
+    );
+    bOk.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Fuera_de_servicio',
+      ultimo_uso_id: 'usoArrFailOk',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    bOk.set(
+      doc(f, 'maquinaria_mantenimientos/mantArrFailOk'),
+      mantMaquinariaBase('mantArrFailOk', 'maqOp1', {
+        uso_origen_id: 'usoArrFailOk',
+        descripcion: 'No encendió la unidad en prueba preventiva',
+      }),
+    );
+    await assertSucceeds(bOk.commit());
+  });
+
+  test('R07-23 (N3): Intentar crear arranque rápido en 1 paso sobre unidad En_uso falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoArrEnUsoFail'),
+      usoMaquinariaBase('usoArrEnUsoFail', 'maqEnUso1', {
+        unidad_nombre: 'Planta de Luz 02',
+        funcion: 'Mantenimiento',
+        estado: 'Finalizado',
+        fin_local: '2026-12-17 09:05',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 5,
+        horometro_salida: 120.1,
+        km_salida: 15000,
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqEnUso1'), {
+      estado: 'Operativa',
+      uso_activo: null,
+      ultimo_uso_id: 'usoArrEnUsoFail',
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  test('R07-24 (N4): Intentar crear arranque rápido en 1 paso con falla_critica: true dejando unidad Operativa falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoArrCritOpFail'),
+      usoMaquinariaBase('usoArrCritOpFail', 'maqOp1', {
+        funcion: 'Mantenimiento',
+        estado: 'Finalizado',
+        fin_local: '2026-12-17 09:05',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 5,
+        horometro_salida: 120.1,
+        km_salida: 15000,
+        falla_reportada: true,
+        falla_critica: true,
+        mantenimiento_generado_id: 'mantArrCritOpFail',
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Operativa',
+      ultimo_uso_id: 'usoArrCritOpFail',
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(
+      doc(f, 'maquinaria_mantenimientos/mantArrCritOpFail'),
+      mantMaquinariaBase('mantArrCritOpFail', 'maqOp1', {
+        uso_origen_id: 'usoArrCritOpFail',
+      }),
+    );
+    await assertFails(b.commit());
+  });
+
+  test('R07-25 (N5): uJefeTesla registra arranque rápido/uso asignando a uBrigTesla como responsable_uid', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoJefeTercero1'),
+      usoMaquinariaBase('usoJefeTercero1', 'maqOp1', {
+        funcion: 'Mantenimiento',
+        estado: 'Finalizado',
+        responsable_uid: 'uBrigTesla',
+        responsable_nombre: 'Brigadista Tesla',
+        fin_local: '2026-12-17 09:05',
+        fin_en: serverTimestamp(),
+        duracion_minutos: 5,
+        horometro_salida: 120.1,
+        km_salida: 15000,
+        creado_por_uid: 'uJefeTesla',
+        actualizado_por_uid: 'uJefeTesla',
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Operativa',
+      ultimo_uso_id: 'usoJefeTercero1',
+      horometro_actual: 120.1,
+      ultimo_encendido_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-26 (N6): uBrigTesla intenta crear uso asignando a otro responsable_uid (suplantación) falla', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_usos/usoSuplantacion1'),
+      usoMaquinariaBase('usoSuplantacion1', 'maqOp1', {
+        responsable_uid: 'uBrigTesla2',
+        responsable_nombre: 'Otro Brigadista',
+        creado_por_uid: 'uBrigTesla',
+        actualizado_por_uid: 'uBrigTesla',
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'En_uso',
+      uso_activo: usoActivoResumenMaq('usoSuplantacion1', {
+        responsable_uid: 'uBrigTesla2',
+        responsable_nombre: 'Otro Brigadista',
+      }),
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertFails(b.commit());
+  });
+
+  // ── Mantenimientos y media (8) ─────────────────────────────────────────────
+
+  test('R07-27: Brigadista crea mantenimiento Correctivo + pasa unidad a Fuera_de_servicio', async () => {
+    const f = db('uBrigTesla');
+    const b = writeBatch(f);
+    b.set(
+      doc(f, 'maquinaria_mantenimientos/mantCorr1'),
+      mantMaquinariaBase('mantCorr1', 'maqOp1', {
+        tipo: 'Correctivo',
+        critico: true,
+      }),
+    );
+    b.update(doc(f, 'maquinaria_unidades/maqOp1'), {
+      estado: 'Fuera_de_servicio',
+      actualizado_por_uid: 'uBrigTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-28: Brigadista intenta crear mantenimiento Preventivo falla', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'maquinaria_mantenimientos/mantPrevBrigFail'),
+        mantMaquinariaBase('mantPrevBrigFail', 'maqOp1', {
+          tipo: 'Preventivo',
+          critico: false,
+          descripcion: 'Cambio programado de aceite y filtro',
+        }),
+      ),
+    );
+  });
+
+  test('R07-29: Brigadista intenta cerrar mantenimiento falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'maquinaria_mantenimientos/mantAb1'), {
+        estado: 'Cerrado',
+        resolucion: 'Reparado por brigadista',
+        cerrado_por_uid: 'uBrigTesla',
+        cerrado_en: serverTimestamp(),
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-30: Jefe crea mantenimiento Preventivo', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'maquinaria_mantenimientos/mantPrevJefe1'),
+        mantMaquinariaBase('mantPrevJefe1', 'maqOp1', {
+          tipo: 'Preventivo',
+          critico: false,
+          descripcion: 'Servicio preventivo de 50 horas',
+          reportado_por_uid: 'uJefeTesla',
+          reportado_por_nombre: 'Jefe Tesla',
+          actualizado_por_uid: 'uJefeTesla',
+        }),
+      ),
+    );
+  });
+
+  test('R07-31: Jefe pasa mantenimiento a En_proceso', async () => {
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_mantenimientos/mantAb1'), {
+        estado: 'En_proceso',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-32: Jefe cierra mantenimiento con resolucion y rehabilita unidad', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'maquinaria_mantenimientos/mantAb1'), {
+      estado: 'Cerrado',
+      resolucion: 'Se reemplazó la manguera y se validó presión sin fugas',
+      cerrado_por_uid: 'uJefeTesla',
+      cerrado_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    b.update(doc(f, 'maquinaria_unidades/maqFuera1'), {
+      estado: 'Operativa',
+      ultimo_mant_horas: 120,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R07-33: Jefe intenta cerrar mantenimiento sin resolucion falla', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'maquinaria_mantenimientos/mantAb1'), {
+        estado: 'Cerrado',
+        resolucion: '',
+        cerrado_por_uid: 'uJefeTesla',
+        cerrado_en: serverTimestamp(),
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R07-34: Brigadista sube evidencia WebP a tesla_media con entidad_tipo maquinaria', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_media/medMaq1'),
+        mediaTeslaBase('medMaq1', {
+          entidad_tipo: 'maquinaria',
+          entidad_id: 'mantAb1',
+        }),
+      ),
+    );
+  });
+});
