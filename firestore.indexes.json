@@ -213,6 +213,30 @@
         { "fieldPath": "estado", "order": "ASCENDING" },
         { "fieldPath": "fecha_programada", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "maquinaria_usos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "unidad_id", "order": "ASCENDING" },
+        { "fieldPath": "inicio_en", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "maquinaria_usos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "operativo_id", "order": "ASCENDING" },
+        { "fieldPath": "inicio_en", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "maquinaria_mantenimientos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "unidad_id", "order": "ASCENDING" },
+        { "fieldPath": "creado_en", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
