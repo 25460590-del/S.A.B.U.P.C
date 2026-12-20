@@ -1,0 +1,394 @@
+    // =============================================================
+    // canales_radio/{canalId} — canales de radiocomunicación
+    // =============================================================
+    match /canales_radio/{canalId} {
+
+      // Lectura y listado: usuario con permiso de radio, Jefe Tesla Activo,
+      // o integrante Tesla Activo sobre canales v2 vinculados a un evento CECOM.
+      allow get, list: if puedeUsarRadio()
+                       || esJefeTesla()
+                       || (esTeslaActivo() && resource.data.evento_id is string);
+
+      // Alta: rama legada SABUPC (sin evento_id) intacta; rama aditiva v2 (con evento_id)
+      // para operadores de radio Tesla o Jefe Tesla sobre evento CECOM abierto y coherente.
+      allow create: if !('evento_id' in request.resource.data)
+          ? (puedeUsarRadio()
+             && esCanalRadioValido(request.resource.data, canalId)
+             && operativoNoFinalizado(request.resource.data.operativo_id)
+             && request.resource.data.creado_por_uid == request.auth.uid
+             && request.resource.data.creado_en == request.time
+             && request.resource.data.actualizado_en == request.time)
+          : ((puedeRadioCecom() || esJefeTesla())
+             && esCanalRadioV2Valido(request.resource.data, canalId)
+             && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
+                                             request.resource.data.operativo_id)
+             && request.resource.data.creado_por_uid == request.auth.uid
+             && request.resource.data.creado_en == request.time
+             && request.resource.data.actualizado_en == request.time);
+
+      // Actualización: rama legada SABUPC intacta; rama aditiva v2 exige evento CECOM
+      // abierto y coherente y permite únicamente unidades_participantes,
+      // frecuencia_etiqueta y actualizado_en == request.time.
+      allow update: if !('evento_id' in resource.data)
+          ? (puedeUsarRadio()
+             && operativoNoFinalizado(resource.data.operativo_id)
+             && camposCambiados().hasOnly(['unidades_participantes',
+                                           'frecuencia_etiqueta',
+                                           'actualizado_en'])
+             && request.resource.data.actualizado_en == request.time
+             && esCanalRadioValido(request.resource.data, canalId))
+          : ((puedeRadioCecom() || esJefeTesla())
+             && eventoCecomAbiertoYCoherente(resource.data.evento_id,
+                                             resource.data.operativo_id)
+             && camposCambiados().hasOnly(['unidades_participantes',
+                                           'frecuencia_etiqueta',
+                                           'actualizado_en'])
+             && request.resource.data.actualizado_en == request.time
+             && esCanalRadioV2Valido(request.resource.data, canalId));
+
+      // Nunca se eliminan canales de radio.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // bitacora_radio_registros/{registroId} — bitácora de radio
+    // =============================================================
+    match /bitacora_radio_registros/{registroId} {
+
+      // Lectura y listado: usuario con permiso de radio, Jefe Tesla Activo,
+      // o integrante Tesla Activo sobre registros v2 vinculados a un evento CECOM.
+      allow get, list: if puedeUsarRadio()
+                       || esJefeTesla()
+                       || (esTeslaActivo() && resource.data.evento_id is string);
+
+      // Alta: rama legada SABUPC (sin evento_id) intacta; rama aditiva v2 (con evento_id)
+      // para operadores de radio Tesla sobre evento CECOM abierto y coherente.
+      allow create: if !('evento_id' in request.resource.data)
+          ? (puedeUsarRadio()
+             && esRegistroBitacoraRadioValido(request.resource.data, registroId)
+             && operativoNoFinalizado(request.resource.data.operativo_id)
+             && request.resource.data.registrado_por_uid == request.auth.uid
+             && request.resource.data.fue_editado == false
+             && request.resource.data.actividad_original_respaldo == null
+             && request.resource.data.editado_en == null
+             && request.resource.data.editado_por == null
+             && request.resource.data.creado_en == request.time
+             && request.resource.data.actualizado_en == request.time)
+          : (puedeRadioCecom()
+             && esRegistroBitacoraRadioV2Valido(request.resource.data, registroId)
+             && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
+                                             request.resource.data.operativo_id)
+             && request.resource.data.registrado_por_uid == request.auth.uid
+             && request.resource.data.fue_editado == false
+             && request.resource.data.actividad_original_respaldo == null
+             && request.resource.data.editado_en == null
+             && request.resource.data.editado_por == null
+             && request.resource.data.editado_por_uid == null
+             && request.resource.data.motivo_edicion == null
+             && request.resource.data.atendido_en == null
+             && request.resource.data.atendido_por == null
+             && request.resource.data.atendido_por_uid == null
+             && request.resource.data.triage_id == null
+             && request.resource.data.creado_en == request.time
+             && request.resource.data.actualizado_en == request.time);
+
+      // Actualización controlada (INMUTABILIDAD CRÍTICA):
+      // rama legada SABUPC intacta; rama aditiva v2 exige evento CECOM abierto y
+      // coherente con dos sub-ramas (edición auditada y seguimiento/atención).
+      allow update: if !('evento_id' in resource.data)
+          ? (puedeUsarRadio()
+             && operativoNoFinalizado(resource.data.operativo_id)
+             && esRegistroBitacoraRadioValido(request.resource.data, registroId)
+             && request.resource.data.hora_original == resource.data.hora_original
+             && camposCambiados().hasOnly(['actividades', 'fue_editado',
+                                           'actividad_original_respaldo',
+                                           'editado_en', 'editado_por',
+                                           'actualizado_en'])
+             && request.resource.data.fue_editado == true
+             && request.resource.data.actividad_original_respaldo != null
+             && request.resource.data.editado_en == request.time
+             && request.resource.data.editado_por is string
+             && request.resource.data.editado_por.size() >= 1
+             && request.resource.data.actualizado_en == request.time)
+          : puedeActualizarRegistroBitacoraRadioV2(registroId);
+
+      // Inmutable: nunca se eliminan registros de bitácora de radio.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // catalogo_claves/{claveId} — 5 tablas del catálogo ReBaCE v2
+    // =============================================================
+    match /catalogo_claves/{claveId} {
+
+      // Lectura y listado: usuario con permiso de radio o integrante Tesla Activo.
+      allow get, list: if puedeUsarRadio() || esTeslaActivo();
+
+      // Alta y actualización: Administrador Activo o Jefe Tesla Activo con esquema completo.
+      allow create, update: if (esAdminActivo() || esJefeTesla())
+                            && esClaveCatalogoValida(request.resource.data, claveId);
+
+      // Eliminación: Administrador Activo o Jefe Tesla Activo.
+      allow delete: if esAdminActivo() || esJefeTesla();
+    }
+
+    // =============================================================
+    // tesla_eventos_cecom/{eventoId} — sesiones CECOM (Guardia / Operativo)
+    // =============================================================
+    match /tesla_eventos_cecom/{eventoId} {
+
+      // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+      allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
+
+      // Alta: Jefe Tesla Activo o Administrador Activo, estado inicial 'Abierta'
+      // y coherencia entre tipo ('Guardia' vs 'Operativo') y operativo_id.
+      allow create: if (esJefeTesla() || esAdminActivo())
+                    && esEventoCecomValido(request.resource.data, eventoId)
+                    && request.resource.data.estado == 'Abierta'
+                    && request.resource.data.turno_activo_id == null
+                    && request.resource.data.respaldo_confirmado == false
+                    && request.resource.data.abierto_por_uid == request.auth.uid
+                    && request.resource.data.abierto_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && request.resource.data.cerrado_por_uid == null
+                    && request.resource.data.cerrado_por_nombre == null
+                    && request.resource.data.cerrado_en == null
+                    && (
+                      (request.resource.data.tipo == 'Guardia'
+                       && request.resource.data.operativo_id == null
+                       && request.resource.data.operativo_nombre == null)
+                      || (request.resource.data.tipo == 'Operativo'
+                          && request.resource.data.operativo_id is string
+                          && operativoNoFinalizado(request.resource.data.operativo_id))
+                    );
+
+      // Actualización únicamente mientras estado == 'Abierta':
+      // (1) Operador de radio Tesla actualiza el puntero turno_activo_id en batch
+      //     atómico al abrir/relevar turno.
+      // (2) Jefe Tesla o Administrador cierra irreversiblemente la sesión con
+      //     respaldo_confirmado == true (no exige operativoNoFinalizado).
+      allow update: if resource.data.estado == 'Abierta'
+                    && esEventoCecomValido(request.resource.data, eventoId)
+                    && request.resource.data.actualizado_en == request.time
+                    && (
+                      (puedeRadioCecom()
+                       && camposCambiados().hasOnly(['turno_activo_id', 'actualizado_en'])
+                       && request.resource.data.turno_activo_id is string
+                       && turnoNuevoCoherenteEnEvento(eventoId,
+                                                      request.resource.data.turno_activo_id,
+                                                      resource.data.turno_activo_id))
+                      || ((esJefeTesla() || esAdminActivo())
+                          && camposCambiados().hasOnly(['estado', 'turno_activo_id',
+                                                        'respaldo_confirmado',
+                                                        'cerrado_por_uid',
+                                                        'cerrado_por_nombre',
+                                                        'cerrado_en',
+                                                        'actualizado_en'])
+                          && request.resource.data.estado == 'Cerrada'
+                          && request.resource.data.respaldo_confirmado == true
+                          && request.resource.data.turno_activo_id == null
+                          && request.resource.data.cerrado_por_uid == request.auth.uid
+                          && cadena(request.resource.data.cerrado_por_nombre, 1, 200)
+                          && request.resource.data.cerrado_en == request.time
+                          && (resource.data.turno_activo_id == null
+                              || getAfter(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)/turnos/$(resource.data.turno_activo_id)).data.estado == 'Cerrado'))
+                    );
+
+      // Inmutable: nunca se eliminan eventos CECOM.
+      allow delete: if false;
+
+      // -----------------------------------------------------------
+      // tesla_eventos_cecom/{eventoId}/turnos/{turnoId} — turnos de radio
+      // -----------------------------------------------------------
+      match /turnos/{turnoId} {
+
+        // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+        allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
+
+        // Alta atómica en batch junto con actualización de turno_activo_id del evento
+        // (y cierre del turno previo cuando relevo_de != null).
+        allow create: if puedeRadioCecom()
+                      && esTurnoCecomValido(request.resource.data, eventoId, turnoId)
+                      && operadoresRadioListaValida(request.resource.data.operadores_uids)
+                      && request.resource.data.estado == 'Activo'
+                      && request.resource.data.entrega == null
+                      && request.resource.data.cerrado_por_uid == null
+                      && request.resource.data.cerrado_en == null
+                      && request.resource.data.abierto_por_uid == request.auth.uid
+                      && request.resource.data.abierto_en == request.time
+                      && request.resource.data.actualizado_en == request.time
+                      && turnoAltaCoherenteConEvento(eventoId, turnoId, request.resource.data);
+
+        // Cierre irreversible ('Activo' -> 'Cerrado') con entrega firmada, atómico
+        // con relevo a un nuevo turno o cierre definitivo del evento CECOM.
+        allow update: if resource.data.estado == 'Activo'
+                      && camposCambiados().hasOnly(['estado', 'entrega',
+                                                    'cerrado_por_uid',
+                                                    'cerrado_en',
+                                                    'actualizado_en'])
+                      && request.resource.data.estado == 'Cerrado'
+                      && esEntregaTurnoValida(request.resource.data.entrega)
+                      && request.resource.data.cerrado_por_uid == request.auth.uid
+                      && request.resource.data.cerrado_en == request.time
+                      && request.resource.data.actualizado_en == request.time
+                      && esTurnoCecomValido(request.resource.data, eventoId, turnoId)
+                      && turnoCierreCoherenteConEvento(eventoId, turnoId);
+
+        // Nunca se eliminan turnos CECOM.
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------
+      // tesla_eventos_cecom/{eventoId}/unidades/{unidadId} — tablero de despliegue (RFC-04)
+      // -----------------------------------------------------------
+      match /unidades/{unidadId} {
+
+        // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+        allow get, list: if esTeslaActivo() || esAdminActivo();
+
+        // Alta: operador de radio Tesla, Jefe Tesla o Administrador Activo
+        // mientras el evento CECOM permanezca editable.
+        allow create: if (puedeRadioTesla() || esJefeTesla() || esAdminActivo())
+                      && eventoCecomEditable(eventoId)
+                      && esUnidadDespliegueValida(request.resource.data, eventoId, unidadId)
+                      && request.resource.data.creado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.creado_en == request.time
+                      && request.resource.data.actualizado_en == request.time
+                      && (request.resource.data.ubicacion_19_texto == ''
+                          ? (request.resource.data.ubicacion_19_en == null
+                             && request.resource.data.ubicacion_19_por_uid == null)
+                          : (request.resource.data.ubicacion_19_en == request.time
+                             && request.resource.data.ubicacion_19_por_uid == request.auth.uid));
+
+        // Actualización: operador de radio Tesla, Jefe Tesla o Administrador Activo
+        // mientras el evento CECOM permanezca editable; protege campos inmutables
+        // y sella autoría/hora del servidor al modificar la ubicación (19).
+        allow update: if (puedeRadioTesla() || esJefeTesla() || esAdminActivo())
+                      && eventoCecomEditable(eventoId)
+                      && esUnidadDespliegueValida(request.resource.data, eventoId, unidadId)
+                      && !camposCambiados().hasAny(['id', 'evento_id',
+                                                    'creado_por_uid', 'creado_en'])
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_en == request.time
+                      && (!camposCambiados().hasAny(['ubicacion_19_texto',
+                                                     'ubicacion_19_en',
+                                                     'ubicacion_19_por',
+                                                     'ubicacion_19_por_uid',
+                                                     'ubicacion_19_hora_local'])
+                          || (request.resource.data.ubicacion_19_texto == ''
+                              ? (request.resource.data.ubicacion_19_en == null
+                                 && request.resource.data.ubicacion_19_por_uid == null)
+                              : (request.resource.data.ubicacion_19_en == request.time
+                                 && request.resource.data.ubicacion_19_por_uid == request.auth.uid)));
+
+        // Nunca se eliminan unidades de despliegue.
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------
+      // tesla_eventos_cecom/{eventoId}/hitos/{hitoId} — hitos operativos (RFC-04)
+      // -----------------------------------------------------------
+      match /hitos/{hitoId} {
+
+        // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+        allow get, list: if esTeslaActivo() || esAdminActivo();
+
+        // Alta: operador de radio Tesla, Jefe Tesla o Administrador Activo
+        // mientras el evento CECOM permanezca editable.
+        allow create: if (puedeRadioTesla() || esJefeTesla() || esAdminActivo())
+                      && eventoCecomEditable(eventoId)
+                      && esHitoOperativoValido(request.resource.data, eventoId, hitoId)
+                      && request.resource.data.creado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.creado_en == request.time
+                      && request.resource.data.actualizado_en == request.time
+                      && (request.resource.data.hora_real_registrada_en == null
+                          || request.resource.data.hora_real_registrada_en == request.time);
+
+        // Actualización: operador de radio Tesla, Jefe Tesla o Administrador Activo
+        // mientras el evento CECOM permanezca editable; protege campos inmutables
+        // y valida timestamp del servidor si cambia hora_real/hora_real_registrada_en.
+        allow update: if (puedeRadioTesla() || esJefeTesla() || esAdminActivo())
+                      && eventoCecomEditable(eventoId)
+                      && esHitoOperativoValido(request.resource.data, eventoId, hitoId)
+                      && !camposCambiados().hasAny(['id', 'evento_id', 'creado_por',
+                                                    'creado_por_uid', 'creado_en'])
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_en == request.time
+                      && (!camposCambiados().hasAny(['hora_real', 'hora_real_registrada_en'])
+                          || request.resource.data.hora_real_registrada_en == null
+                          || request.resource.data.hora_real_registrada_en == request.time);
+
+        // Nunca se eliminan hitos operativos.
+        allow delete: if false;
+      }
+    }
+
+    // =============================================================
+    // tesla_operadores_radio/{uid} — proyección operativa sin PII
+    // =============================================================
+    match /tesla_operadores_radio/{uid} {
+
+      // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
+      allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
+
+      // Alta y actualización: Jefe Tesla Activo (solo integrantes Tesla) o
+      // Administrador Activo; si activo == true exige operador de radio válido.
+      allow create, update: if (esJefeTesla() || esAdminActivo())
+                            && esOperadorRadioProyeccionValido(request.resource.data, uid)
+                            && exists(/databases/$(database)/documents/usuarios/$(uid))
+                            && (esAdminActivo()
+                                || esUsuarioTeslaDoc(get(/databases/$(database)/documents/usuarios/$(uid)).data))
+                            && (!request.resource.data.activo
+                                || esOperadorRadioValido(uid));
+
+      // Eliminación: exclusiva de Administrador Activo.
+      allow delete: if esAdminActivo();
+    }
+
+    // =============================================================
+    // tesla_config/{docId} — configuración de app S.T.B.U.P.C
+    // =============================================================
+    match /tesla_config/{docId} {
+
+      // Lectura puntual exclusiva de 'app' para integrante Tesla Activo, Admin Activo u operador de radio CECOM.
+      allow get: if docId == 'app' && (esTeslaActivo() || esAdminActivo() || puedeRadioCecom());
+
+      // Alta y actualización exclusivas de Administrador Activo sobre 'app'
+      // (Jefe Tesla explícitamente bloqueado).
+      allow create, update: if docId == 'app'
+                            && esAdminActivo()
+                            && esTeslaConfigAppValido(request.resource.data);
+
+      // Sin listado ni eliminación.
+      allow list, delete: if false;
+    }
+
+    // =============================================================
+    // tesla_plantillas_unidades/{plantillaId} — plantillas de despliegue (RFC-04)
+    // =============================================================
+    match /tesla_plantillas_unidades/{plantillaId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Jefe Tesla Activo o Administrador Activo con esquema completo.
+      allow create: if (esJefeTesla() || esAdminActivo())
+                    && esPlantillaUnidadesValida(request.resource.data, plantillaId)
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time;
+
+      // Actualización: Jefe Tesla Activo o Administrador Activo; protege campos inmutables.
+      allow update: if (esJefeTesla() || esAdminActivo())
+                    && esPlantillaUnidadesValida(request.resource.data, plantillaId)
+                    && !camposCambiados().hasAny(['id', 'creado_por_uid', 'creado_en'])
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_en == request.time;
+
+      // Eliminación: Jefe Tesla Activo o Administrador Activo.
+      allow delete: if esJefeTesla() || esAdminActivo();
+    }
+

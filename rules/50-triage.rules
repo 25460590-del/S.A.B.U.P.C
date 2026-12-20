@@ -1,0 +1,123 @@
+    // =============================================================
+    // triage_registros/{triageId} (RFC-05: Triage CECOM)
+    // =============================================================
+    match /triage_registros/{triageId} {
+
+      // Lectura y listado operativo: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo o Administrador Activo sobre evento CECOM abierto y coherente.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esTriageOperativoValido(request.resource.data, triageId)
+                    && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
+                                                   request.resource.data.operativo_id)
+                    && request.resource.data.color_start == request.resource.data.color_start_inicial
+                    && request.resource.data.historial_color.size() == 1
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && (request.resource.data.hora_entrega_sample_en == null
+                        || request.resource.data.hora_entrega_sample_en == request.time)
+                    && (request.resource.data.hora_cierre_atencion_en == null
+                        || request.resource.data.hora_cierre_atencion_en == request.time);
+
+      // Actualización: Tesla Activo o Administrador Activo mientras el evento CECOM siga abierto.
+      allow update: if (esTeslaActivo() || esAdminActivo())
+                    && eventoCecomAbiertoYCoherente(resource.data.evento_id,
+                                                   resource.data.operativo_id)
+                    && esTriageOperativoValido(request.resource.data, triageId)
+                    && !camposCambiados().hasAny([
+                      'id', 'contexto_tipo', 'evento_id', 'contexto_path',
+                      'operativo_id', 'ayudantia_registra', 'folio',
+                      'color_start_inicial', 'hora_registro_local',
+                      'version_esquema', 'creado_por', 'creado_por_uid', 'creado_en'
+                    ])
+                    && request.resource.data.historial_color.size() >= resource.data.historial_color.size()
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_en == request.time
+                    && (!camposCambiados().hasAny(['hora_entrega_sample_en'])
+                        || request.resource.data.hora_entrega_sample_en == request.time)
+                    && (!camposCambiados().hasAny(['hora_cierre_atencion_en'])
+                        || request.resource.data.hora_cierre_atencion_en == null
+                        || request.resource.data.hora_cierre_atencion_en == request.time);
+
+      // Eliminación prohibida para preservar trazabilidad operativa.
+      allow delete: if false;
+
+      // -----------------------------------------------------------
+      // triage_registros/{triageId}/privado/{docId}
+      // -----------------------------------------------------------
+      match /privado/{docId} {
+
+        // Listado prohibido: únicamente lectura directa de documento 'datos'.
+        allow list: if false;
+
+        // Lectura individual: Jefe Tesla o Administrador siempre;
+        // Tesla Activo únicamente mientras el evento CECOM permanezca editable.
+        allow get: if docId == 'datos'
+                   && ((esJefeTesla() || esAdminActivo())
+                       || (esTeslaActivo()
+                           && (resource != null
+                               ? eventoCecomEditable(resource.data.evento_id)
+                               : (exists(/databases/$(database)/documents/triage_registros/$(triageId))
+                                  && eventoCecomEditable(
+                                       get(/databases/$(database)/documents/triage_registros/$(triageId)).data.evento_id
+                                     )))));
+
+        // Alta atómica vinculada al registro padre de triage con evento editable.
+        allow create: if docId == 'datos'
+                      && (esTeslaActivo() || esAdminActivo())
+                      && esTriagePrivadoValido(request.resource.data, triageId)
+                      && existsAfter(/databases/$(database)/documents/triage_registros/$(triageId))
+                      && getAfter(/databases/$(database)/documents/triage_registros/$(triageId)).data.evento_id == request.resource.data.evento_id
+                      && getAfter(/databases/$(database)/documents/triage_registros/$(triageId)).data.contexto_path == request.resource.data.contexto_path
+                      && eventoCecomEditable(request.resource.data.evento_id)
+                      && request.resource.data.creado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.creado_en == request.time
+                      && request.resource.data.actualizado_en == request.time;
+
+        // Actualización: solo mientras el evento CECOM siga editable.
+        allow update: if docId == 'datos'
+                      && (esTeslaActivo() || esAdminActivo())
+                      && eventoCecomEditable(resource.data.evento_id)
+                      && esTriagePrivadoValido(request.resource.data, triageId)
+                      && !camposCambiados().hasAny([
+                        'triage_id', 'evento_id', 'contexto_path',
+                        'creado_por_uid', 'creado_en'
+                      ])
+                      && request.resource.data.actualizado_por_uid == request.auth.uid
+                      && request.resource.data.actualizado_en == request.time;
+
+        // Eliminación: solo Administrador Activo tras cierre del evento CECOM (retención).
+        allow delete: if docId == 'datos'
+                      && esAdminActivo()
+                      && !eventoCecomEditable(resource.data.evento_id);
+      }
+    }
+
+    // =============================================================
+    // triage_config/{docId} (RFC-05: Aviso de privacidad y catálogos)
+    // =============================================================
+    match /triage_config/{docId} {
+
+      // Lectura individual: integrante Tesla Activo o Administrador Activo.
+      allow get: if (docId == 'aviso_privacidad' || docId == 'catalogos')
+                 && (esTeslaActivo() || esAdminActivo());
+
+      // Listado prohibido.
+      allow list: if false;
+
+      // Alta y actualización diferenciada por documento de configuración.
+      allow create, update: if (docId == 'aviso_privacidad'
+                                && esAdminActivo()
+                                && esTriageConfigAvisoValido(request.resource.data))
+                            || (docId == 'catalogos'
+                                && (esJefeTesla() || esAdminActivo())
+                                && esTriageConfigCatalogosValido(request.resource.data));
+
+      // Eliminación prohibida.
+      allow delete: if false;
+    }
+

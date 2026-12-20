@@ -1,0 +1,44 @@
+name: CI · S.A.B.U.P.C (Firestore Rules)
+
+on:
+  push:
+    branches:
+      - v1.2.1-beta
+  pull_request:
+
+concurrency:
+  group: sabupc-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firestore-rules:
+    name: Parciales rules:check y 396 pruebas de emulador Firestore
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: firestore-tests/package-lock.json
+
+      - name: Configurar Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Instalar dependencias de firestore-tests
+        run: npm --prefix firestore-tests ci
+
+      - name: Verificar sincronía de parciales (rules:check)
+        run: npm --prefix firestore-tests run rules:check
+
+      - name: Ejecutar 396 pruebas del emulador de Firestore
+        shell: bash
+        run: |
+          export PATH="$PWD/firestore-tests/node_modules/.bin:$PATH"
+          npx --no-install firebase emulators:exec --only firestore --project demo-sabupc "node --test firestore-tests/reglas.test.js firestore-tests/reglas-tesla.test.js firestore-tests/contrato-stbupc-rfc06b.test.js"

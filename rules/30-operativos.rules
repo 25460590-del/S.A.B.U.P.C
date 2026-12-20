@@ -1,0 +1,333 @@
+    // =============================================================
+    // operativos/{operativoId} — operativos y eventos
+    // =============================================================
+    match /operativos/{operativoId} {
+
+      // Lectura y listado: cualquier usuario con cuenta Activa.
+      allow get, list: if esActivo();
+
+      // Alta: Encargado o Administrador Activo, con esquema completo,
+      // estatus inicial ausente o 'Activo', prerregistros_count ausente o 0,
+      // autoría propia y timestamps del servidor.
+      allow create: if esEncargadoOAdminActivo()
+                    && esOperativoValido(request.resource.data, operativoId)
+                    && (!('estatus' in request.resource.data)
+                        || request.resource.data.estatus == 'Activo')
+                    && (!('prerregistros_count' in request.resource.data)
+                        || request.resource.data.prerregistros_count == 0)
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time;
+
+      // Actualización únicamente mientras el operativo permanezca 'Activo'
+      // ('Finalizado' y 'Cancelado' son irreversibles y bloquean toda mutación):
+      // (a) Administrador Activo: único rol que cambia estatus y campos estructurales.
+      // (b) Encargado sin ayudantía Activo: únicamente recepción, convocatoria, cupo y modo_qr.
+      // (El conteo de prerregistros se escribe en operativos/{operativoId}/meta/contador).
+      allow update: if isSignedIn()
+                    && resource.data.get('estatus', 'Activo') == 'Activo'
+                    && request.resource.data.actualizado_en == request.time
+                    && puedeActualizarOperativo(operativoId);
+
+      // Eliminación: exclusiva de Administrador Activo.
+      allow delete: if esAdminActivo();
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/meta/contador — conteo desacoplado
+      // -----------------------------------------------------------
+      match /meta/contador {
+
+        // Lectura puntual: cualquier usuario con cuenta Activa
+        // (incluye resource == null para tx.get(contadorRef) previo a inicialización).
+        allow get: if esActivo();
+
+        allow list, delete: if false;
+
+        // Alta: Encargado/Admin Activo (en writeBatch inicial o inicialización perezosa)
+        // o Brigadista Activo inicializando perezosamente en transacción de autoregistro.
+        allow create: if isSignedIn()
+                      && esContadorPrerregistrosValido(request.resource.data)
+                      && puedeCrearContadorPrerregistros(operativoId);
+
+        // Actualización mientras el operativo permanezca Activo:
+        // Encargado/Admin Activo o Brigadista Activo en transacción atómica (+1 / -1)
+        // vinculada a su propio prerregistros/{request.auth.uid}.
+        allow update: if isSignedIn()
+                      && esContadorPrerregistrosValido(request.resource.data)
+                      && puedeActualizarContadorPrerregistros(operativoId);
+      }
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/secretos/totp — legado bloqueado
+      // -----------------------------------------------------------
+      match /secretos/totp {
+
+        // Solo Encargado o Administrador Activo puede leer secretos TOTP legados.
+        allow get: if esEncargadoOAdminActivo();
+
+        // Deprecado: sin listado ni escrituras.
+        allow list, create, update, delete: if false;
+      }
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/secretos/estatico — token QR estático
+      // -----------------------------------------------------------
+      match /secretos/estatico {
+
+        // Lectura exclusiva de Encargado o Administrador Activo (NUNCA Brigadista).
+        allow get: if esEncargadoOAdminActivo();
+
+        allow list, delete: if false;
+
+        allow create: if esEncargadoOAdminActivo()
+                      && (!exists(/databases/$(database)/documents/operativos/$(operativoId))
+                          || operativoNoFinalizado(operativoId))
+                      && esSecretoEstaticoValido(request.resource.data);
+
+        allow update: if esEncargadoOAdminActivo()
+                      && operativoNoFinalizado(operativoId)
+                      && esSecretoEstaticoValido(request.resource.data);
+      }
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/secretos/vigente — nonce QR dinámico
+      // -----------------------------------------------------------
+      match /secretos/vigente {
+
+        // Lectura exclusiva de Encargado o Administrador Activo (NUNCA Brigadista).
+        allow get: if esEncargadoOAdminActivo();
+
+        allow list, delete: if false;
+
+        allow create: if esEncargadoOAdminActivo()
+                      && (!exists(/databases/$(database)/documents/operativos/$(operativoId))
+                          || operativoNoFinalizado(operativoId))
+                      && esSecretoVigenteValido(request.resource.data);
+
+        allow update: if esEncargadoOAdminActivo()
+                      && operativoNoFinalizado(operativoId)
+                      && esSecretoVigenteValido(request.resource.data);
+      }
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/presentes/{uid} — candado anti-duplicados
+      // -----------------------------------------------------------
+      match /presentes/{uid} {
+
+        // Lectura puntual (incluye resource == null para tx.get(candadoRef) previo al alta):
+        // propio titular Activo, Admin Activo, Encargado sin ayudantía Activo o
+        // Jefe de Ayudantía Activo sobre su propia ayudantía.
+        allow get: if (esPropietario(uid) && esActivo())
+                   || puedeLeerPresentePorTercero()
+                   || esTeslaActivo();
+
+        allow list: if false;
+
+        // Alta atómica vinculada a asistencias_personal/{asistencia_id}.
+        allow create: if isSignedIn()
+                      && esPresenteValido(request.resource.data, uid, operativoId)
+                      && puedeCrearPresente(operativoId, uid);
+
+        // Inmutable mientras la asistencia permanezca abierta.
+        allow update: if false;
+
+        // Liberación atómica al cerrar hora_salida sin equipos BUPC pendientes
+        // (o tolerancia a resource == null para Admin en cierre masivo histórico).
+        allow delete: if isSignedIn()
+                      && puedeEliminarPresente(operativoId, uid);
+      }
+
+      // -----------------------------------------------------------
+      // operativos/{operativoId}/prerregistros/{uid} — lista previa
+      // -----------------------------------------------------------
+      match /prerregistros/{uid} {
+
+        // Lectura individual: propio usuario Activo (cortocircuito en 1 get()),
+        // Administrador, Jefe de Ayudantía (solo su ayudantía) o Encargado sin ayudantía.
+        allow get: if (esPropietario(uid) && esActivo())
+                   || puedeLeerPrerregistroComoEncargadoOAdmin();
+
+        // Listado: Administrador, Jefe de Ayudantía (filtrado a su ayudantía)
+        // o Encargado sin ayudantía Activo.
+        allow list: if puedeLeerPrerregistroComoEncargadoOAdmin();
+
+        // Alta: esquema estricto + operativo existente y no Finalizado.
+        // Admin, Jefe de Ayudantía (solo su ayudantía), Encargado sin ayudantía
+        // o propio Brigadista Activo con 'Autoregistro' y convocatoria_abierta == true.
+        allow create: if isSignedIn()
+                      && esPrerregistroValido(request.resource.data, uid)
+                      && request.resource.data.registrado_por_uid == request.auth.uid
+                      && request.resource.data.fecha_registro == request.time
+                      && (!('actualizado_en' in request.resource.data)
+                          || request.resource.data.actualizado_en == request.time)
+                      && puedeCrearPrerregistro(operativoId, uid);
+
+        // Actualización controlada durante la convocatoria (operativo no Finalizado):
+        // solo Admin Activo, Jefe de Ayudantía Activo (sobre su ayudantía vía
+        // ayudantia o ayudantia_slot) o Encargado Activo sin ayudantía; valida
+        // parcialmente únicamente rol_en_turno, rol_editado_manual y
+        // actualizado_en == request.time para compatibilidad con históricos legacy.
+        allow update: if isSignedIn()
+                      && operativoNoFinalizado(operativoId)
+                      && camposCambiados().hasOnly(['rol_en_turno',
+                                                    'rol_editado_manual',
+                                                    'actualizado_en'])
+                      && request.resource.data.actualizado_en == request.time
+                      && 'rol_en_turno' in request.resource.data
+                      && esRolEnTurnoValido(request.resource.data.rol_en_turno)
+                      && (!('rol_editado_manual' in request.resource.data)
+                          || request.resource.data.rol_editado_manual is bool)
+                      && puedeActualizarPrerregistroComoEncargadoOAdmin();
+
+        // Baja: operativo existente y no Finalizado. Admin, Jefe de Ayudantía
+        // (solo su ayudantía), Encargado sin ayudantía o propio usuario Activo
+        // mientras convocatoria_abierta == true.
+        allow delete: if isSignedIn()
+                      && puedeEliminarPrerregistro(operativoId, uid);
+      }
+    }
+
+    // =============================================================
+    // asistencias_personal/{asistenciaId} — pase de lista y turnos
+    // =============================================================
+    match /asistencias_personal/{asistenciaId} {
+
+      // Lectura y listado: propio usuario Activo (sus asistencias), Admin,
+      // Jefe de Ayudantía (solo ayudantia_slot == su ayudantía) o Encargado sin ayudantía.
+      allow get, list: if puedeLeerAsistencia();
+
+      // Alta: requiere operativo Activo con recepción abierta y creación atómica
+      // del candado determinista operativos/{operativo_id}/presentes/{usuario_uid}.
+      // Permitido para Admin, Jefe de Ayudantía (solo su ayudantia_slot),
+      // Encargado sin ayudantía o auto-registro QR propio con prueba_qr válida.
+      allow create: if esAsistenciaValida(request.resource.data, asistenciaId)
+                    && operativoConRecepcionAbierta(request.resource.data.operativo_id)
+                    && candadoPresenteCreadoValido(request.resource.data, asistenciaId)
+                    && request.resource.data.equipos_bupc_pendientes == 0
+                    && request.resource.data.hora_salida == null
+                    && request.resource.data.horas_totales == null
+                    && request.resource.data.hora_entrada == request.time
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && request.resource.data.registrado_por_uid == request.auth.uid
+                    && puedeCrearAsistenciaPorRol();
+
+      // Actualización unificada (esAsistenciaValida se evalúa una sola vez; al cerrar
+      // hora_salida exige liberación atómica del candado presentes/{usuario_uid}):
+      // (a) Operativo Activo: dueño cierra su propia salida sin equipos pendientes,
+      //     o Admin / Jefe de Ayudantía (su ayudantia_slot) / Encargado sin ayudantía
+      //     actualizan rol, estado, signos, equipos_bupc_pendientes y salida con Candado Duro.
+      // (b) Operativo cerrado ('Finalizado' | 'Cancelado'): válvula de escape exclusiva
+      //     para Administrador Activo reduciendo/manteniendo únicamente equipos_bupc_pendientes.
+      allow update: if isSignedIn()
+                    && request.resource.data.actualizado_en == request.time
+                    && esAsistenciaValida(request.resource.data, asistenciaId)
+                    && candadoPresenteSalidaLiberado(asistenciaId)
+                    && puedeActualizarAsistenciaPorRol();
+
+      // Cláusula independiente RFC-06B (Puente Candado Duro TESLA): actualiza únicamente
+      // equipos_bupc_pendientes (+1 / -1) y actualizado_en sin modificar hora_salida.
+      allow update: if isSignedIn()
+                    && request.resource.data.actualizado_en == request.time
+                    && camposCambiados().hasOnly(['equipos_bupc_pendientes', 'actualizado_en'])
+                    && request.resource.data.equipos_bupc_pendientes is int
+                    && request.resource.data.equipos_bupc_pendientes >= 0
+                    && puedeActualizarAsistenciaTesla();
+
+      // Nunca se eliminan registros de asistencia.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // equipos_turno/{equipoId} — equipo BUPC asignado y propio
+    // =============================================================
+    match /equipos_turno/{equipoId} {
+
+      // Lectura y listado: propio usuario Activo, Administrador Activo,
+      // Encargado sin ayudantía Activo, o Jefe de Ayudantía Activo aislado
+      // estrictamente a resource.data.ayudantia_slot == ay.
+      allow get, list: if puedeLeerEquipoTurno();
+
+      // Alta no-TESLA mientras el operativo permanezca Activo:
+      // Admin / Encargado sin ayudantía / Jefe de Ayudantía (solo asistencias de
+      // su ayudantía) o brigadista Activo (solo Material Propio anti-suplantación).
+      allow create: if isSignedIn()
+                    && !esEquipoOrigenTesla(request.resource.data)
+                    && operativoNoFinalizado(request.resource.data.operativo_id)
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && request.resource.data.devuelto == false
+                    && request.resource.data.acta_incidencia == null
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && (puedeGestionarEquipoComoEncargadoOAdmin(request.resource.data.asistencia_id)
+                        || puedeCrearEquipoPropio(request.resource.data));
+
+      // Alta TESLA (RFC-06B): préstamo vinculado al Candado Duro de Salida.
+      allow create: if isSignedIn()
+                    && esEquipoOrigenTesla(request.resource.data)
+                    && operativoNoFinalizado(request.resource.data.operativo_id)
+                    && request.resource.data.devuelto == false
+                    && request.resource.data.acta_incidencia == null
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && puedeCrearEquipoTurnoTesla(request.resource.data);
+
+      // Actualización no-TESLA:
+      // (a) Operativo Activo: Admin / Encargado sin ayudantía / Jefe de Ayudantía
+      //     (solo asistencias de su ayudantía), o brigadista Activo (OK / Con_Falla).
+      // (b) Válvula de escape exclusiva para Administrador Activo en operativos
+      //     cerrados ('Finalizado' | 'Cancelado'): solo 'BUPC_Asignado' hacia
+      //     'Devuelto' o 'Incidencia' con devuelto == true o acta_incidencia != null.
+      allow update: if isSignedIn()
+                    && !esEquipoOrigenTesla(resource.data)
+                    && !('origen_sistema' in request.resource.data)
+                    && request.resource.data.actualizado_en == request.time
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && puedeActualizarEquipoTurno();
+
+      // Actualización TESLA (RFC-06B): falla por dueño, devolución S.T.B.U.P.C.,
+      // Acta de Incidencia (D2) o cierre en operativo cerrado (D4).
+      allow update: if isSignedIn()
+                    && esEquipoOrigenTesla(resource.data)
+                    && request.resource.data.actualizado_en == request.time
+                    && esEquipoTurnoValido(request.resource.data, equipoId)
+                    && puedeActualizarEquipoTurnoTesla();
+
+      // Nunca se eliminan registros de equipo en turno.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // evidencias_equipos/{evidenciaId} — fotos WebP de actas (inmutable)
+    // =============================================================
+    match /evidencias_equipos/{evidenciaId} {
+
+      // Lectura individual: Admin Activo, Encargado sin ayudantía Activo, o Jefe
+      // de Ayudantía Activo aislado a equipos/asistencias de su ayudantia_slot.
+      allow get: if puedeLeerEvidenciaEquipo();
+
+      // No se permite listar evidencias en bloque.
+      allow list: if false;
+
+      // Alta: Admin Activo (incluso en válvula de escape con operativo cerrado),
+      // Encargado sin ayudantía Activo o Jefe de Ayudantía Activo (aislado a su
+      // ayudantía) mientras el operativo permanezca Activo.
+      allow create: if puedeGestionarEquipoComoEncargadoOAdmin(request.resource.data.asistencia_id)
+                    && (esAdminActivo()
+                        || operativoNoFinalizado(request.resource.data.operativo_id))
+                    && esEvidenciaEquipoValida(request.resource.data, evidenciaId);
+
+      // Alta TESLA (RFC-06B): Jefe Tesla Activo sobre equipos de origen TESLA (D2 y D4).
+      allow create: if isSignedIn()
+                    && esEvidenciaEquipoValida(request.resource.data, evidenciaId)
+                    && esJefeTesla()
+                    && exists(/databases/$(database)/documents/equipos_turno/$(request.resource.data.equipo_id))
+                    && esEquipoOrigenTesla(get(/databases/$(database)/documents/equipos_turno/$(request.resource.data.equipo_id)).data);
+
+      // Inmutable: nunca se edita ni se elimina.
+      allow update, delete: if false;
+    }
+
