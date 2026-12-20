@@ -1,0 +1,152 @@
+    // =============================================================
+    // tesla_activos/{activoId} (RFC-06C: Inventario TESLA 2.0)
+    // =============================================================
+    match /tesla_activos/{activoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: exclusiva de Jefe Tesla Activo o Administrador Activo (1 lectura de perfil),
+      // 33 campos exactos en estado inicial 'Disponible' o 'Mantenimiento', sin préstamo ni falla.
+      allow create: if puedeCrearActivoTesla(request.resource.data, activoId);
+
+      // Actualización:
+      // (a) Jefe Tesla / Admin Activo: gestión administrativa con invariantes de QR, falla y préstamo.
+      // (b) Integrante Tesla Activo: transiciones atómicas de salida, transferencia,
+      //     regreso con checklist, reporte de falla, operación de lote u operación de consumible.
+      allow update: if puedeActualizarActivoTesla(request.resource.data, activoId);
+
+      // Nunca se eliminan activos del inventario (se dan de baja lógica).
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_prestamos/{prestamoId} (RFC-06C: Préstamos TESLA 2.0)
+    // =============================================================
+    match /tesla_prestamos/{prestamoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta atómica sin candado operativo (asistencia_id/equipo_turno_id == null).
+      allow create: if request.resource.data.asistencia_id == null
+                    && request.resource.data.equipo_turno_id == null
+                    && puedeCrearPrestamo(request.resource.data, prestamoId);
+
+      // Alta atómica vinculada al Candado Duro de Salida (RFC-06B).
+      allow create: if request.resource.data.asistencia_id != null
+                    && request.resource.data.equipo_turno_id != null
+                    && puedeCrearPrestamoConCandado(request.resource.data, prestamoId);
+
+      // Actualización únicamente mientras el préstamo permanezca 'Activo':
+      // (a) Transferencia de responsable;
+      // (b) Devolución parcial de lote;
+      // (c) Regreso normal con checklist completo y suma devuelta+dañada == prestada;
+      // (d) Cierre forzado / anulación / extravío exclusivo de Jefe Tesla o Admin.
+      allow update: if puedeActualizarPrestamo(request.resource.data, prestamoId);
+
+      // Nunca se eliminan registros de préstamo.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_operativos_equipo/{operativoId} (RFC-06C: Operativos de Equipo TESLA 2.0)
+    // =============================================================
+    match /tesla_operativos_equipo/{operativoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: integrante Tesla Activo o Administrador Activo, 23 campos exactos,
+      // en estado inicial 'Planeado' o 'En_curso' (con despacho inmediato).
+      allow create: if puedeCrearOperativoEquipo(request.resource.data, operativoId);
+
+      // Actualización: transiciones controladas Planeado -> En_curso/Cancelado,
+      // En_curso -> En_curso/Pendiente_revision/Cerrado, Pendiente_revision -> Cerrado.
+      allow update: if puedeActualizarOperativoEquipo(request.resource.data, operativoId);
+
+      // Nunca se eliminan operativos de equipo.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_movimientos_activo/{movimientoId} (RFC-06C: Kardex inmutable)
+    // =============================================================
+    match /tesla_movimientos_activo/{movimientoId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta (1 lectura de perfil): Tesla Activo (8 tipos operativos)
+      // o Jefe Tesla / Administrador Activo (todos los 17 tipos del catálogo).
+      allow create: if puedeCrearMovimientoActivo(request.resource.data, movimientoId);
+
+      // Inmutable: nunca se edita ni se elimina.
+      allow update, delete: if false;
+    }
+
+    // =============================================================
+    // tesla_fallas/{fallaId} (RFC-06: Reporte y resolución de fallas)
+    // =============================================================
+    match /tesla_fallas/{fallaId} {
+
+      // Lectura y listado: integrante Tesla Activo o Administrador Activo.
+      allow get, list: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo o Administrador Activo, en estado inicial 'Abierta'
+      // y vinculada a un activo existente en tesla_activos.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esFallaActivoValida(request.resource.data, fallaId)
+                    && request.resource.data.estado == 'Abierta'
+                    && request.resource.data.resuelto_por_uid == null
+                    && request.resource.data.resuelto_en == null
+                    && request.resource.data.reportado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.reportado_en == request.time
+                    && request.resource.data.actualizado_en == request.time
+                    && exists(/databases/$(database)/documents/tesla_activos/$(request.resource.data.activo_id));
+
+      // Actualización: exclusiva de Jefe Tesla Activo o Administrador Activo
+      // mientras la falla siga abierta/en proceso; sella resolución al cerrarla.
+      allow update: if (esJefeTesla() || esAdminActivo())
+                    && resource.data.estado in ['Abierta', 'En diagnostico', 'En reparacion']
+                    && esFallaActivoValida(request.resource.data, fallaId)
+                    && !camposCambiados().hasAny(['id', 'activo_id', 'activo_codigo',
+                                                  'activo_nombre', 'prestamo_origen_id',
+                                                  'reportado_por_uid',
+                                                  'reportado_por_nombre', 'reportado_en'])
+                    && request.resource.data.actualizado_por_uid == request.auth.uid
+                    && request.resource.data.actualizado_en == request.time
+                    && (request.resource.data.estado in ['Resuelta', 'Irreparable']
+                        ? (request.resource.data.resuelto_por_uid == request.auth.uid
+                           && request.resource.data.resuelto_en == request.time
+                           && cadena(request.resource.data.resolucion, 3, 600))
+                        : (request.resource.data.resuelto_por_uid == null
+                           && request.resource.data.resuelto_en == null));
+
+      // Nunca se eliminan reportes de falla.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // tesla_media/{mediaId} (RFC-06: Media WebP N0 sin Storage)
+    // =============================================================
+    match /tesla_media/{mediaId} {
+
+      // Listado prohibido: únicamente lectura directa por ID.
+      allow list: if false;
+
+      // Lectura individual: integrante Tesla Activo o Administrador Activo.
+      allow get: if esTeslaActivo() || esAdminActivo();
+
+      // Alta: Tesla Activo o Administrador Activo con formato image/webp acotado.
+      allow create: if (esTeslaActivo() || esAdminActivo())
+                    && esMediaTeslaValida(request.resource.data, mediaId);
+
+      // Inmutable en contenido: no se permite actualizar.
+      allow update: if false;
+
+      // Eliminación: exclusiva de Jefe Tesla Activo o Administrador Activo.
+      allow delete: if esJefeTesla() || esAdminActivo();
+    }
+

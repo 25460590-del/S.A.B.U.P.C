@@ -1,0 +1,3224 @@
+    // -------------------------------------------------------------
+    // Funciones auxiliares generales
+    // -------------------------------------------------------------
+
+    // ¿Hay una sesión iniciada?
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // ¿El usuario autenticado es el dueño del documento {uid}?
+    function esPropietario(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Perfil del usuario autenticado (una sola lectura get(), se reutiliza
+    // en caché dentro de la misma solicitud). Si no existe, la regla falla => denegado.
+    function perfilPropio() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    // Helpers retrocompatibles de jerarquía sobre un mapa de perfil de usuario
+    function ayudantiaDe(p) {
+      return p.get('ayudantia', p.get('ayudantia_slot', 'Ninguna'));
+    }
+
+    function subgrupoDe(p) {
+      return p.get('subgrupo', '');
+    }
+
+    function etapaDe(p) {
+      return p.get('etapa', p.get('grupo_operativo', 'Ninguno'));
+    }
+
+    // Helpers de perfil propio sin lecturas adicionales (operan sobre el mapa p)
+    function nombreCompletoDePerfil(p) {
+      let base = p.nombres + ' ' + p.apellido_paterno;
+      return p.apellido_materno != '' ? base + ' ' + p.apellido_materno : base;
+    }
+
+    function coincideNombrePerfil(valor, p) {
+      let esp = nombreCompletoDePerfil(p);
+      return valor == esp || valor.lower() == esp.lower();
+    }
+
+    function etapaEfectivaDePerfil(p) {
+      return 'etapa' in p
+          ? p.etapa
+          : (p.grupo_operativo in ['Alfa', 'Omega'] ? p.grupo_operativo : 'Grupo Operativo');
+    }
+
+    function coincideGrupo(valor, grupos, vacio) {
+      return valor is string && valor != '' && valor != vacio && valor in grupos;
+    }
+
+    // ¿El perfil objetivo pertenece a alguno de los grupos a cargo del actor?
+    function perteneceAGruposACargo(actor, objetivo) {
+      let grupos = actor.get('grupos_a_cargo', []);
+      return grupos is list
+          && grupos.size() > 0
+          && (coincideGrupo(subgrupoDe(objetivo), grupos, 'Ninguno')
+              || coincideGrupo(ayudantiaDe(objetivo), grupos, 'Ninguna')
+              || coincideGrupo(etapaDe(objetivo), grupos, 'Ninguno'));
+    }
+
+    // -------------------------------------------------------------
+    // Helpers de RBAC aditivo
+    // -------------------------------------------------------------
+
+    // ¿La cuenta del usuario autenticado está Activa?
+    function esActivo() {
+      return isSignedIn() && perfilPropio().estatus == 'Activo';
+    }
+
+    // ¿Es un Administrador con cuenta Activa?
+    function esAdminActivo() {
+      let p = perfilPropio();
+      return isSignedIn() && p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+    }
+
+    // ¿Es un Encargado con cuenta Activa?
+    function esEncargadoActivo() {
+      let p = perfilPropio();
+      return isSignedIn() && p.estatus == 'Activo' && p.rol_sistema == 'Encargado';
+    }
+
+    // ¿Es un Encargado o Administrador con cuenta Activa?
+    function esEncargadoOAdminActivo() {
+      let p = perfilPropio();
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && p.rol_sistema in ['Encargado', 'Administrador'];
+    }
+
+    // ¿El perfil p (con ayudantía ya resuelta ay) actúa como Jefe de Ayudantía Activo?
+    // Requiere simultáneamente: estatus Activo + rol Encargado (no Administrador)
+    // + pertenecer a Grupo Operativo (o legado sin 'etapa' con grupo_operativo == 'Ninguno')
+    // + ayudantía activa asignada (distinta de 'Ninguna').
+    function esJefeAyudantiaConAy(p, ay) {
+      return p.estatus == 'Activo'
+          && p.rol_sistema == 'Encargado'
+          && ('etapa' in p
+              ? p.etapa == 'Grupo Operativo'
+              : p.get('grupo_operativo', 'Ninguno') == 'Ninguno')
+          && ay in ['Capacitación', 'Administración de Personal',
+                    'Tesla', 'Socorros', 'Logística'];
+    }
+
+    // ¿El mapa de perfil p corresponde a un Jefe de Ayudantía Activo?
+    function esJefeAyudantiaDePerfil(p) {
+      return esJefeAyudantiaConAy(p, ayudantiaDe(p));
+    }
+
+    // -------------------------------------------------------------
+    // Helpers base RFC-01 para S.T.B.U.P.C (Ayudantía Tesla)
+    // -------------------------------------------------------------
+
+    // ¿El mapa de perfil p corresponde a un integrante Activo de Ayudantía Tesla
+    // en Grupo Operativo? (RFC-01 base para S.T.B.U.P.C)
+    function esTeslaActivoDePerfil(p) {
+      return p.estatus == 'Activo'
+          && ayudantiaDe(p) == 'Tesla'
+          && etapaEfectivaDePerfil(p) == 'Grupo Operativo';
+    }
+
+    // ¿El usuario autenticado es integrante Activo de Ayudantía Tesla en Grupo Operativo?
+    // Valida exists(...) antes de get(...) para que cuentas huérfanas de Auth evalúen
+    // limpiamente a false sin errores en tiempo de ejecución ni lecturas adicionales.
+    function esTeslaActivo() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaActivoDePerfil(get(uPath).data);
+    }
+
+    // ¿El mapa de perfil p corresponde a un Jefe de Ayudantía Tesla Activo?
+    // (RFC-01 base para S.T.B.U.P.C)
+    function esJefeTeslaDePerfil(p) {
+      return esTeslaActivoDePerfil(p) && esJefeAyudantiaDePerfil(p);
+    }
+
+    // ¿El usuario autenticado es Jefe de Ayudantía Tesla Activo?
+    // Valida exists(...) antes de get(...) para cuentas huérfanas de Auth.
+    function esJefeTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esJefeTeslaDePerfil(get(uPath).data);
+    }
+
+    // -------------------------------------------------------------
+    // Helpers RFC-02 para S.T.B.U.P.C (Núcleo CECOM, Turnos y Radio v2)
+    // -------------------------------------------------------------
+
+    // ¿El mapa de perfil u corresponde a un integrante Activo de Ayudantía Tesla
+    // en Grupo Operativo? (compone esTeslaActivoDePerfil).
+    function esUsuarioTeslaDoc(u) {
+      return esTeslaActivoDePerfil(u);
+    }
+
+    // ¿El mapa de perfil u corresponde a un operador de radio válido en S.T.B.U.P.C?
+    // Administrador Activo hereda permiso; integrante Tesla Activo requiere autorizado_radio == true.
+    function esOperadorRadioDoc(u) {
+      return u.estatus == 'Activo'
+          && (u.rol_sistema == 'Administrador'
+              || (esUsuarioTeslaDoc(u) && u.autorizado_radio == true));
+    }
+
+    // ¿El usuario autenticado puede operar Radio v2 / CECOM en S.T.B.U.P.C?
+    // Evalúa limpiamente a false en cuentas huérfanas de Auth.
+    function puedeRadioTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esOperadorRadioDoc(get(uPath).data);
+    }
+
+    // ¿El usuario autenticado puede operar CECOM / Radio v2 (cualquier ayudantía/etapa
+    // con estatus Activo y autorizado_radio == true, o Administrador Activo)? (RFC-03A)
+    function puedeRadioCecom() {
+      return puedeUsarRadio();
+    }
+
+    // ¿El mapa de perfil u corresponde a un operador de radio válido en CECOM (RFC-03A)?
+    function esOperadorRadioCecomDoc(u) {
+      return u.estatus == 'Activo'
+          && (u.rol_sistema == 'Administrador' || u.autorizado_radio == true);
+    }
+
+    // ¿El uid indicado corresponde a un operador de radio válido en usuarios/{uid}?
+    function esOperadorRadioValido(uid) {
+      let uPath = /databases/$(database)/documents/usuarios/$(uid);
+      return cadena(uid, 1, 128)
+          && exists(uPath)
+          && esOperadorRadioCecomDoc(get(uPath).data);
+    }
+
+    // Documento de evento CECOM por ID.
+    function eventoCecom(eventoId) {
+      return get(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId));
+    }
+
+    // ¿El mapa de evento CECOM ev está Abierta y es coherente con opId?
+    function esEventoCecomAbiertoYCoherenteData(ev, opId) {
+      return ev.estado == 'Abierta'
+          && (
+            (ev.tipo == 'Guardia' && ev.operativo_id == null && opId == null)
+            || (ev.tipo == 'Operativo'
+                && ev.operativo_id is string
+                && opId == ev.operativo_id
+                && operativoNoFinalizado(opId))
+          );
+    }
+
+    // ¿Existe el evento CECOM, está Abierta y es coherente con opId?
+    function eventoCecomAbiertoYCoherente(eventoId, opId) {
+      return cadena(eventoId, 1, 128)
+          && exists(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId))
+          && esEventoCecomAbiertoYCoherenteData(eventoCecom(eventoId).data, opId);
+    }
+
+    // -------------------------------------------------------------
+    // Helpers RFC-04 para S.T.B.U.P.C (Tablero de Despliegue, Hitos y Plantillas)
+    // -------------------------------------------------------------
+
+    // ¿El mapa de evento CECOM ev está Abierta y su operativo (si existe) no está Finalizado?
+    function esEventoCecomEditableData(ev) {
+      return ev.estado == 'Abierta'
+          && (ev.operativo_id == null || operativoNoFinalizado(ev.operativo_id));
+    }
+
+    // ¿Existe el evento CECOM y permanece editable?
+    function eventoCecomEditable(eventoId) {
+      return cadena(eventoId, 1, 128)
+          && exists(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId))
+          && esEventoCecomEditableData(eventoCecom(eventoId).data);
+    }
+
+    // Hora local estricta en formato HH:MM (00:00..23:59).
+    function horaHHMM(v) {
+      return v is string
+          && v.size() == 5
+          && v.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    // Mapa de metadatos extensibles con máximo 20 claves.
+    function esExtrasValido(m) {
+      return m is map && m.keys().size() <= 20;
+    }
+
+    // Hora local estricta en formato HH:MM:SS (00:00:00..23:59:59).
+    function horaHHMMSS(v) {
+      return v is string
+          && v.size() == 8
+          && v.matches('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$');
+    }
+
+    // Color de clasificación START válido.
+    function esColorStart(v) {
+      return v in ['Verde', 'Amarillo', 'Rojo', 'Negro'];
+    }
+
+    // Estructura SAMPLE clínica válida dentro del expediente privado de triage.
+    function esSampleValido(s) {
+      let campos = ['signos_sintomas', 'alergias', 'medicamentos',
+                    'padecimientos_previos', 'ultima_ingesta', 'eventos_relacionados'];
+      return s is map
+          && s.keys().hasAll(campos)
+          && s.keys().hasOnly(campos)
+          && cadena(s.signos_sintomas, 0, 500)
+          && cadena(s.alergias, 0, 300)
+          && cadena(s.medicamentos, 0, 300)
+          && cadena(s.padecimientos_previos, 0, 400)
+          && cadena(s.ultima_ingesta, 0, 300)
+          && cadena(s.eventos_relacionados, 0, 500);
+    }
+
+    // -------------------------------------------------------------
+    // Helpers RFC-06 para S.T.B.U.P.C (Inventario TESLA, Préstamos, Fallas y Media N0)
+    // -------------------------------------------------------------
+
+    // Resumen embebido de préstamo vigente en tesla_activos/{activoId} (inline para presupuesto CEL).
+    function esPrestamoVigenteResumenValido(p) {
+      let campos = ['prestamo_id', 'libro', 'responsable_tipo', 'responsable_uid',
+                    'responsable_nombre', 'operativo_id', 'fecha_salida_local'];
+      return p == null
+          || (p is map
+              && p.size() == 7
+              && p.keys().hasAll(campos)
+              && p.prestamo_id is string
+              && p.prestamo_id.size() >= 1
+              && p.prestamo_id.size() <= 128
+              && p.libro in ['TESLA', 'OPERATIVO_CANDADO']
+              && p.responsable_tipo in ['BUPC', 'Externo']
+              && (p.responsable_uid == null
+                  || (p.responsable_uid is string
+                      && p.responsable_uid.size() >= 1
+                      && p.responsable_uid.size() <= 128))
+              && p.responsable_nombre is string
+              && p.responsable_nombre.size() >= 1
+              && p.responsable_nombre.size() <= 160
+              && (p.operativo_id == null
+                  || (p.operativo_id is string
+                      && p.operativo_id.size() >= 1
+                      && p.operativo_id.size() <= 128))
+              && p.fecha_salida_local is string
+              && p.fecha_salida_local.size() >= 10
+              && p.fecha_salida_local.size() <= 20);
+    }
+
+    // Coherencia entre estado del activo y existencia de prestamo_vigente (RFC-06C).
+    function coherenciaEstadoPrestamo(d) {
+      return d.tipo_control in ['caja', 'equipo']
+          ? ((d.estado == 'Prestado' && d.prestamo_vigente != null)
+             || (d.estado != 'Prestado' && d.prestamo_vigente == null))
+          : d.prestamo_vigente == null;
+    }
+
+    // Valida un ítem individual del checklist de salida de préstamo TESLA.
+    function esItemChecklistSalidaValido(item) {
+      return item is map
+          && item.size() == 6
+          && item.keys().hasAll(['etiqueta', 'cantidad', 'estado',
+                                 'origen_activo_id', 'contenedor_nombre', 'nota'])
+          && item.etiqueta is string
+          && item.etiqueta.size() >= 1
+          && item.etiqueta.size() <= 120
+          && item.cantidad is number
+          && item.cantidad >= 1
+          && item.cantidad <= 999
+          && item.estado in ['Sale_OK', 'Se_queda', 'Falta', 'Prestado_aparte']
+          && (item.origen_activo_id == null
+              || (item.origen_activo_id is string
+                  && item.origen_activo_id.size() >= 1
+                  && item.origen_activo_id.size() <= 128))
+          && (item.contenedor_nombre == null
+              || (item.contenedor_nombre is string
+                  && item.contenedor_nombre.size() >= 1
+                  && item.contenedor_nombre.size() <= 120))
+          && (item.nota == null
+              || (item.nota is string && item.nota.size() <= 160));
+    }
+
+    // Valida la lista acotada de checklist_salida (hasta 80 ítems; muestreo acotado CEL).
+    function esChecklistSalidaValido(lista) {
+      return lista is list
+          && lista.size() <= 80
+          && (lista.size() < 1 || esItemChecklistSalidaValido(lista[0]))
+          && (lista.size() < 2 || esItemChecklistSalidaValido(lista[lista.size() - 1]));
+    }
+
+    // Verifica que el préstamo exista tras la transacción/batch en estado 'Activo'.
+    function prestamoAfterEstaActivo(prestamoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado == 'Activo';
+    }
+
+    // Verifica que el préstamo exista tras el batch en estado 'Activo' y pertenezca al activoId.
+    function prestamoAfterActivoDeActivo(prestamoId, activoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado == 'Activo'
+          && getAfter(pPath).data.activo_id == activoId;
+    }
+
+    // Verifica que el préstamo exista tras el batch como devuelto con checklist completo.
+    function prestamoAfterDevueltoConChecklist(prestamoId) {
+      let pPath = /databases/$(database)/documents/tesla_prestamos/$(prestamoId);
+      return existsAfter(pPath)
+          && getAfter(pPath).data.estado in ['Devuelto', 'Devuelto con incidencia']
+          && getAfter(pPath).data.cierre_sin_checklist == false;
+    }
+
+    // Sub-regla de actualización administrativa (Jefe Tesla / Admin) sobre tesla_activos (RFC-06C).
+    function puedeActualizarActivoAdmin(d) {
+      return d.qr_version >= resource.data.qr_version
+          && !(resource.data.estado != 'Prestado'
+               && d.estado == 'Prestado'
+               && d.falla_abierta_id != null)
+          && (d.estado != 'Disponible' || d.falla_abierta_id == null)
+          && (d.estado != 'Prestado'
+              || (d.tipo_control in ['caja', 'equipo']
+                  && d.prestamo_vigente != null
+                  && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id))
+              || (d.tipo_control == 'lote'
+                  && d.cantidad_disponible == 0
+                  && d.prestamo_vigente == null));
+    }
+
+    // Transición atómica de salida operativa (Disponible -> Prestado) para caja/equipo por Tesla Activo.
+    function esSalidaActivoValida(d, activoId, changed) {
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Disponible'
+          && resource.data.falla_abierta_id == null
+          && d.estado == 'Prestado'
+          && d.prestamo_vigente != null
+          && d.cantidad_disponible == 0
+          && changed.hasOnly(['estado', 'prestamo_vigente', 'cantidad_disponible',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterActivoDeActivo(d.prestamo_vigente.prestamo_id, activoId);
+    }
+
+    // Transición atómica de transferencia de responsable sobre préstamo vigente (caja/equipo) por Tesla Activo.
+    function esTransferenciaActivoValida(d, changed) {
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Prestado'
+          && d.estado == 'Prestado'
+          && resource.data.prestamo_vigente != null
+          && d.prestamo_vigente != null
+          && d.prestamo_vigente.prestamo_id == resource.data.prestamo_vigente.prestamo_id
+          && changed.hasOnly(['prestamo_vigente',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterEstaActivo(d.prestamo_vigente.prestamo_id);
+    }
+
+    // Transición atómica de regreso operativo (Prestado -> Disponible | En revisión) para caja/equipo por Tesla Activo.
+    function esRegresoActivoValido(d, changed) {
+      return resource.data.tipo_control in ['caja', 'equipo']
+          && resource.data.estado == 'Prestado'
+          && resource.data.prestamo_vigente != null
+          && d.estado in ['Disponible', 'En revisión']
+          && (d.estado != 'Disponible' || d.falla_abierta_id == null)
+          && (d.estado == 'Disponible'
+              ? d.cantidad_disponible == 1
+              : d.cantidad_disponible <= 1)
+          && (d.falla_abierta_id == null
+              || d.falla_abierta_id == resource.data.falla_abierta_id
+              || existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id)))
+          && changed.hasOnly(['estado', 'prestamo_vigente', 'cantidad_disponible',
+                              'falla_abierta_id', 'estado_fisico',
+                              'ciclos_bateria',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && prestamoAfterDevueltoConChecklist(resource.data.prestamo_vigente.prestamo_id);
+    }
+
+    // Transición atómica de reporte de falla sobre un activo por Tesla Activo.
+    function esReporteFallaActivoValido(d, changed) {
+      return resource.data.estado in ['Disponible', 'Prestado', 'En revisión', 'Mantenimiento']
+          && d.falla_abierta_id is string
+          && (resource.data.estado == 'Prestado'
+              ? d.estado == 'Prestado'
+              : d.estado == 'En revisión')
+          && changed.hasOnly(['estado', 'falla_abierta_id', 'estado_fisico',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && existsAfter(/databases/$(database)/documents/tesla_fallas/$(d.falla_abierta_id));
+    }
+
+    // Operación de préstamo/devolución sobre activo de tipo lote por Tesla Activo (RFC-06C).
+    function esOperacionLoteValida(d, changed) {
+      return resource.data.tipo_control == 'lote'
+          && d.tipo_control == 'lote'
+          && resource.data.estado in ['Disponible', 'Prestado']
+          && resource.data.falla_abierta_id == null
+          && d.prestamo_vigente == null
+          && d.estado == (d.cantidad_disponible == 0 ? 'Prestado' : 'Disponible')
+          && changed.hasOnly(['cantidad_disponible', 'estado',
+                              'actualizado_por_uid', 'actualizado_en']);
+    }
+
+    // Operación de consumo (por unidades o nivel) sobre activo consumible por Tesla Activo (RFC-06C).
+    function esOperacionConsumibleValida(d, changed) {
+      return resource.data.tipo_control == 'consumible'
+          && d.tipo_control == 'consumible'
+          && resource.data.estado == 'Disponible'
+          && d.prestamo_vigente == null
+          && ((resource.data.modo_consumo == 'unidades'
+               && changed.hasOnly(['cantidad_disponible',
+                                   'actualizado_por_uid', 'actualizado_en']))
+              || (resource.data.modo_consumo == 'nivel'
+                  && changed.hasOnly(['nivel_consumible',
+                                      'actualizado_por_uid', 'actualizado_en'])));
+    }
+
+    // Validador compacto de campos mutables para transiciones operativas de tesla_activos (RFC-06C).
+    function esActivoOperativoUpdateValido(d) {
+      return d.estado in ['Disponible', 'Prestado', 'En revisión',
+                          'Mantenimiento', 'Baja', 'Extraviado']
+          && d.estado_fisico in ['Optimo', 'Bueno', 'Desgaste', 'Dañado']
+          && (d.falla_abierta_id == null
+              || (d.falla_abierta_id is string
+                  && d.falla_abierta_id.size() >= 1
+                  && d.falla_abierta_id.size() <= 128))
+          && d.cantidad_disponible is int
+          && d.cantidad_disponible >= 0
+          && d.cantidad_disponible <= d.cantidad_total
+          && ((d.tipo_control == 'consumible' && d.modo_consumo == 'nivel')
+              ? (d.nivel_consumible in ['Lleno', 'Medio', 'Poco', 'Agotado'])
+              : d.nivel_consumible == null)
+          && (d.ciclos_bateria == null
+              || (d.ciclos_bateria is int
+                  && d.ciclos_bateria >= 0
+                  && d.ciclos_bateria <= 5000))
+          && esPrestamoVigenteResumenValido(d.prestamo_vigente)
+          && coherenciaEstadoPrestamo(d);
+    }
+
+    // Evaluación unificada de rol sobre perfil ya leído para actualización de tesla_activos.
+    function puedeActualizarActivoTeslaConPerfil(p, d, activoId, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return ((esJefe || esAdmin)
+              && esActivoTeslaValido(d, activoId)
+              && puedeActualizarActivoAdmin(d))
+          || (esTesla
+              && esActivoOperativoUpdateValido(d)
+              && (esSalidaActivoValida(d, activoId, changed)
+                  || esTransferenciaActivoValida(d, changed)
+                  || esRegresoActivoValido(d, changed)
+                  || esReporteFallaActivoValido(d, changed)
+                  || esOperacionLoteValida(d, changed)
+                  || esOperacionConsumibleValida(d, changed)));
+    }
+
+    // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_activos.
+    function puedeActualizarActivoTeslaPorRol(d, activoId, changed) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarActivoTeslaConPerfil(get(uPath).data, d, activoId, changed);
+    }
+
+    // Actualización unificada de tesla_activos/{activoId} (calcula changed y lee perfil 1 vez).
+    function puedeActualizarActivoTesla(d, activoId) {
+      let changed = camposCambiados();
+      return isSignedIn()
+          && !changed.hasAny(['id', 'version_esquema', 'creado_por_uid', 'creado_en'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && puedeActualizarActivoTeslaPorRol(d, activoId, changed);
+    }
+
+    // Evalúa coherencia post-batch del activo al crear un préstamo (soporta caja/equipo y lote).
+    function activoAfterConPrestamoData(aPath, after, prestamoId, cantidadPrestada) {
+      return after.tipo_control == 'lote'
+          ? (exists(aPath)
+             && after.cantidad_disponible == get(aPath).data.cantidad_disponible - cantidadPrestada)
+          : (after.tipo_control in ['caja', 'equipo']
+             && after.estado == 'Prestado'
+             && after.prestamo_vigente != null
+             && after.prestamo_vigente.prestamo_id == prestamoId);
+    }
+
+    // Verifica que el activo quede coherente con el préstamo tras el batch (RFC-06C).
+    function activoAfterConPrestamo(activoId, prestamoId, cantidadPrestada) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && activoAfterConPrestamoData(aPath, getAfter(aPath).data, prestamoId, cantidadPrestada);
+    }
+
+    // Evalúa coherencia post-batch del activo en transferencia (lotes no guardan prestamo_vigente).
+    function activoAfterConResponsableData(after, responsableNombre) {
+      return after.tipo_control == 'lote'
+          || (after.estado == 'Prestado'
+              && after.prestamo_vigente != null
+              && after.prestamo_vigente.responsable_nombre == responsableNombre);
+    }
+
+    // Verifica que el activo siga 'Prestado' con el nuevo responsable_nombre tras el batch.
+    function activoAfterConResponsable(activoId, responsableNombre) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && activoAfterConResponsableData(getAfter(aPath).data, responsableNombre);
+    }
+
+    // Evalúa coherencia post-batch del activo al cerrar un préstamo (caja/equipo o lote).
+    function activoAfterSinPrestamoData(aPath, after) {
+      return after.tipo_control == 'lote'
+          ? (after.prestamo_vigente == null
+             && exists(aPath)
+             && after.cantidad_disponible >= get(aPath).data.cantidad_disponible)
+          : (after.estado != 'Prestado'
+             && after.prestamo_vigente == null);
+    }
+
+    // Verifica que el activo quede liberado (caja/equipo) o con stock repuesto (lote).
+    function activoAfterSinPrestamo(activoId) {
+      let aPath = /databases/$(database)/documents/tesla_activos/$(activoId);
+      return existsAfter(aPath)
+          && activoAfterSinPrestamoData(aPath, getAfter(aPath).data);
+    }
+
+    // Sub-reglas de actualización de tesla_prestamos/{prestamoId}.
+    function puedeTransferirPrestamo(d, changed) {
+      return d.estado == 'Activo'
+          && d.cierre_sin_checklist == false
+          && resource.data.equipo_turno_id == null
+          && resource.data.asistencia_id == null
+          && changed.hasOnly(['responsable_tipo', 'responsable_uid',
+                              'responsable_nombre', 'responsable_info',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && activoAfterConResponsable(resource.data.activo_id, d.responsable_nombre);
+    }
+
+    // Devolución parcial de préstamo de lote (mantiene estado 'Activo', RFC-06C).
+    function puedeDevolverParcialPrestamo(d, changed) {
+      return d.estado == 'Activo'
+          && d.cierre_sin_checklist == false
+          && d.cantidad_devuelta >= resource.data.cantidad_devuelta
+          && d.cantidad_danada >= resource.data.cantidad_danada
+          && (d.cantidad_devuelta > resource.data.cantidad_devuelta
+              || d.cantidad_danada > resource.data.cantidad_danada)
+          && (d.cantidad_devuelta + d.cantidad_danada) < d.cantidad_prestada
+          && changed.hasOnly(['cantidad_devuelta', 'cantidad_danada',
+                              'regreso_observaciones',
+                              'actualizado_por_uid', 'actualizado_en']);
+    }
+
+    function puedeRegresarPrestamoNormal(d, changed) {
+      return d.estado in ['Devuelto', 'Devuelto con incidencia']
+          && d.cierre_sin_checklist == false
+          && d.cantidad_devuelta >= resource.data.cantidad_devuelta
+          && d.cantidad_danada >= resource.data.cantidad_danada
+          && (d.cantidad_devuelta + d.cantidad_danada) == d.cantidad_prestada
+          && d.fecha_regreso == request.time
+          && d.recibido_por_uid == request.auth.uid
+          && d.recibido_por_nombre != null
+          && changed.hasOnly(['estado', 'cantidad_devuelta', 'cantidad_danada',
+                              'fecha_regreso', 'checklist_regreso',
+                              'cierre_sin_checklist', 'regreso_observaciones',
+                              'regreso_media_id', 'recibido_por_uid',
+                              'recibido_por_nombre', 'extras',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && activoAfterSinPrestamo(resource.data.activo_id);
+    }
+
+    function puedeCerrarPrestamoForzado(d, changed) {
+      return d.estado in ['Devuelto', 'Devuelto con incidencia', 'Anulado', 'Extraviado']
+          && d.fecha_regreso == request.time
+          && d.recibido_por_uid == request.auth.uid
+          && d.recibido_por_nombre != null
+          && d.regreso_observaciones.size() >= 3
+          && changed.hasOnly(['estado', 'cantidad_devuelta', 'cantidad_danada',
+                              'fecha_regreso', 'checklist_regreso',
+                              'cierre_sin_checklist', 'regreso_observaciones',
+                              'regreso_media_id', 'recibido_por_uid',
+                              'recibido_por_nombre', 'extras',
+                              'actualizado_por_uid', 'actualizado_en'])
+          && activoAfterSinPrestamo(resource.data.activo_id);
+    }
+
+    // Evaluación unificada de rol sobre perfil ya leído para actualización de tesla_prestamos.
+    function puedeActualizarPrestamoConPerfil(p, d, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return ((esTesla || esAdmin)
+              && (puedeTransferirPrestamo(d, changed)
+                  || puedeDevolverParcialPrestamo(d, changed)
+                  || puedeRegresarPrestamoNormal(d, changed)))
+          || ((esJefe || esAdmin)
+              && puedeCerrarPrestamoForzado(d, changed));
+    }
+
+    // Lee usuarios/{uid} una sola vez para todas las ramas de update en tesla_prestamos.
+    function puedeActualizarPrestamoPorRol(d, changed) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarPrestamoConPerfil(get(uPath).data, d, changed);
+    }
+
+    // Actualización unificada de tesla_prestamos/{prestamoId} (calcula changed y lee perfil 1 vez).
+    function puedeActualizarPrestamo(d, prestamoId) {
+      let changed = camposCambiados();
+      return isSignedIn()
+          && resource.data.estado == 'Activo'
+          && d.id == prestamoId
+          && !changed.hasAny(['id', 'activo_id', 'activo_codigo',
+                              'activo_nombre', 'es_caja',
+                              'contexto_uso', 'asistencia_id',
+                              'equipo_turno_id', 'fecha_salida',
+                              'hora_salida_local', 'avala_uid',
+                              'avala_nombre', 'creado_por_uid',
+                              'checklist_salida', 'tipo_prestamo',
+                              'cantidad_prestada'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && esPrestamoUpdateValido(d)
+          && puedeActualizarPrestamoPorRol(d, changed);
+    }
+
+    // Evaluación unificada de rol y transiciones para actualización de tesla_operativos_equipo (RFC-06C).
+    function puedeActualizarOperativoEquipoConPerfil(p, d, changed) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      let prev = resource.data.estado;
+      return (esTesla || esAdmin)
+          && ((prev == 'Planeado' && d.estado == 'Planeado'
+               && d.fecha_salida == null
+               && d.fecha_regreso_rapido == null
+               && d.fecha_cierre == null
+               && d.despachado_por_uid == null
+               && d.revisado_por_uid == null
+               && changed.hasOnly(['nombre_operativo', 'descripcion',
+                                   'operativo_cecom_id', 'fecha_programada',
+                                   'responsable_uid', 'responsable_nombre',
+                                   'items_planeados', 'actualizado_por_uid',
+                                   'actualizado_en']))
+              || (prev == 'Planeado' && d.estado == 'En_curso'
+                  && d.fecha_salida is timestamp
+                  && d.despachado_por_uid == request.auth.uid
+                  && d.items_despachados.size() >= 1
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'Planeado' && d.estado == 'Cancelado'
+                  && (esJefe || esAdmin || resource.data.creado_por_uid == request.auth.uid)
+                  && d.fecha_salida == null
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.despachado_por_uid == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'En_curso' && d.estado == 'En_curso'
+                  && !changed.hasAny(['fecha_salida', 'despachado_por_uid',
+                                      'fecha_regreso_rapido', 'fecha_cierre',
+                                      'revisado_por_uid'])
+                  && d.items_despachados.size() >= 1)
+              || (prev == 'En_curso' && d.estado == 'Pendiente_revision'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_regreso_rapido is timestamp
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null)
+              || (prev == 'En_curso' && d.estado == 'Cerrado'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_cierre is timestamp
+                  && d.revisado_por_uid == request.auth.uid)
+              || (prev == 'Pendiente_revision' && d.estado == 'Cerrado'
+                  && d.fecha_salida == resource.data.fecha_salida
+                  && d.despachado_por_uid == resource.data.despachado_por_uid
+                  && d.fecha_regreso_rapido == resource.data.fecha_regreso_rapido
+                  && d.fecha_cierre is timestamp
+                  && d.revisado_por_uid == request.auth.uid));
+    }
+
+    // Actualización unificada de tesla_operativos_equipo/{operativoId} (1 lectura de perfil, RFC-06C).
+    function puedeActualizarOperativoEquipo(d, operativoId) {
+      let changed = camposCambiados();
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && resource.data.estado in ['Planeado', 'En_curso', 'Pendiente_revision']
+          && !changed.hasAny(['id', 'creado_por_uid', 'creado_en', 'version_esquema'])
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && esOperativoEquipoValido(d, operativoId)
+          && exists(uPath)
+          && puedeActualizarOperativoEquipoConPerfil(get(uPath).data, d, changed);
+    }
+
+    // ¿El mapa d pertenece a la ayudantía activa ay (distinta de 'Ninguna')?
+    // Compatible tanto con getDoc sobre documentos legados sin campo 'ayudantia'
+    // como con el analizador estático de consultas list usando
+    // where('ayudantia', '==', ay) o where('ayudantia_slot', '==', ay).
+    function perteneceAyudantiaLectura(d, ay) {
+      return d.get('ayudantia', 'Ninguna') == ay
+          || d.get('ayudantia_slot', 'Ninguna') == ay;
+    }
+
+    // ¿Puede operar el módulo de radiocomunicación?
+    // Únicamente Administrador Activo hereda Radio por defecto;
+    // Encargado y Brigadista requieren autorizado_radio == true.
+    function puedeUsarRadio() {
+      let p = perfilPropio();
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (p.rol_sistema == 'Administrador' || p.autorizado_radio == true);
+    }
+
+    // ¿Puede un tercero leer/listar el perfil de usuarios/{uid}?
+    // Evalúa perfilPropio() y ayudantiaDe(p) una sola vez. Las ramas Jefe de
+    // Ayudantía y Encargado Opción B son mutuamente excluyentes.
+    function puedeLeerUsuarioPorTercero() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (esJefeAyudantiaConAy(p, ay)
+                    ? perteneceAyudantiaLectura(resource.data, ay)
+                    : (resource.data.rol_sistema == 'Brigadista'
+                       && perteneceAGruposACargo(p, resource.data))))
+          );
+    }
+
+    // Validación estricta para Encargado sin ayudantía (Opción B):
+    // bloquea tocar ayudantía/ayudantia_slot, restringe a etapas formativas
+    // ('Alfa' | 'Omega' | 'SIERRA') con coherencia etapa <-> grupo_operativo,
+    // y exige pertenencia tanto previa como nueva a sus grupos_a_cargo.
+    function actualizacionEncargadoOpcionBValida(p, changed) {
+      let prevEtapa = etapaEfectivaDePerfil(resource.data);
+      let nuevaEtapa = etapaEfectivaDePerfil(request.resource.data);
+      let nuevoGrupo = request.resource.data.grupo_operativo;
+      return resource.data.rol_sistema == 'Brigadista'
+          && changed.hasOnly(['etapa', 'subgrupo', 'grupo_operativo', 'actualizado_en'])
+          && prevEtapa in ['Alfa', 'Omega', 'SIERRA']
+          && nuevaEtapa in ['Alfa', 'Omega', 'SIERRA']
+          && (nuevaEtapa == 'Alfa'
+              ? nuevoGrupo == 'Alfa'
+              : (nuevaEtapa == 'Omega' ? nuevoGrupo == 'Omega' : nuevoGrupo == 'Ninguno'))
+          && perteneceAGruposACargo(p, resource.data)
+          && perteneceAGruposACargo(p, request.resource.data);
+    }
+
+    // Sub-regla de actualización para Encargado (Jefe de Ayudantía vs Opción B).
+    // Se invoca solo cuando el actor es Encargado Activo editando a un tercero.
+    // Los cambios de ayudantía son 100% exclusivos de Administrador.
+    function puedeActualizarComoEncargado(p, changed) {
+      let ay = ayudantiaDe(p);
+      let camposAdscripcion = ['etapa', 'subgrupo', 'ayudantia',
+                               'grupo_operativo', 'ayudantia_slot',
+                               'actualizado_en'];
+      return esJefeAyudantiaConAy(p, ay)
+          ? (ayudantiaDe(resource.data) == ay
+             && ayudantiaDe(request.resource.data) == ay
+             && request.resource.data.ayudantia_slot == ay
+             && (
+               (ay == 'Tesla'
+                && resource.data.rol_sistema != 'Administrador'
+                && changed.hasOnly(['clave_radio', 'clave_personal_radio',
+                                    'autorizado_radio', 'actualizado_en']))
+               || (resource.data.rol_sistema == 'Brigadista'
+                   && (changed.hasOnly(camposAdscripcion)
+                       || (ay == 'Administración de Personal'
+                           && changed.hasOnly(['estatus', 'etapa', 'subgrupo',
+                                               'ayudantia', 'grupo_operativo',
+                                               'ayudantia_slot', 'qr_codigo_unico',
+                                               'actualizado_en']))))
+             ))
+          : actualizacionEncargadoOpcionBValida(p, changed);
+    }
+
+    // ¿Puede un tercero (Admin, Jefe de Ayudantía o Encargado Opción B)
+    // actualizar usuarios/{uid}? Evalúa perfilPropio() una sola vez.
+    function puedeActualizarUsuarioPorTercero(uid, changed) {
+      let p = perfilPropio();
+      return p.estatus == 'Activo'
+          && (
+            (p.rol_sistema == 'Administrador'
+             && changed.hasOnly(camposEditablesPorAdmin()))
+            || (p.rol_sistema == 'Encargado'
+                && request.auth.uid != uid
+                && puedeActualizarComoEncargado(p, changed))
+          );
+    }
+
+    // Helpers para perfiles_operativos/{uid} (1 sola lectura de perfilPropio()).
+    function puedeLeerPerfilOperativoPorTercero() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || perteneceAyudantiaLectura(resource.data, ay)))
+          );
+    }
+
+    function puedeEscribirPerfilOperativo() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (esJefeAyudantiaConAy(p, ay)
+                && ayudantiaDe(request.resource.data) == ay
+                && (resource == null || ayudantiaDe(resource.data) == ay))
+          );
+    }
+
+    // Valores iniciales sin privilegios para alta/recuperación/corrección propia en Pendiente
+    function tieneValoresInicialesPerfilOperativo(d) {
+      return d.estatus == 'Pendiente'
+          && (!('etapa' in d) || d.etapa in ['Alfa', 'Ninguno'])
+          && (!('subgrupo' in d) || d.subgrupo == '' || d.subgrupo == null)
+          && (!('ayudantia' in d) || d.ayudantia == 'Ninguna')
+          && (!('grupo_operativo' in d) || d.grupo_operativo == 'Ninguno')
+          && (!('ayudantia_slot' in d) || d.ayudantia_slot == 'Ninguna')
+          && (!('qr_codigo_unico' in d) || d.qr_codigo_unico == null)
+          && (!('clave_radio' in d) || d.clave_radio == null || d.clave_radio == '');
+    }
+
+    // Escritura propia de perfiles_operativos/{uid} únicamente en alta inicial,
+    // recuperación de cuenta huérfana o corrección mientras usuarios/{uid} esté Pendiente.
+    function puedeEscribirPerfilOperativoPropioPendiente(uid) {
+      let uPath = /databases/$(database)/documents/usuarios/$(uid);
+      return esPropietario(uid)
+          && tieneValoresInicialesPerfilOperativo(request.resource.data)
+          && (!exists(uPath) || get(uPath).data.estatus == 'Pendiente')
+          && existsAfter(uPath)
+          && getAfter(uPath).data.estatus == 'Pendiente';
+    }
+
+    // Helpers para incidencias_personal/{incidenciaId}.
+    function puedeLeerIncidenciaGet() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let uPath = /databases/$(database)/documents/usuarios/$(resource.data.usuario_uid);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (resource.data.creado_por_uid == request.auth.uid
+                    || (exists(uPath)
+                        && (esJefeAyudantiaConAy(p, ay)
+                            ? ayudantiaDe(get(uPath).data) == ay
+                            : perteneceAGruposACargo(p, get(uPath).data)))))
+          );
+    }
+
+    function puedeCrearIncidencia(d) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let uPath = /databases/$(database)/documents/usuarios/$(d.usuario_uid);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (esJefeAyudantiaConAy(p, ay)
+                    ? (exists(uPath)
+                       && get(uPath).data.rol_sistema == 'Brigadista'
+                       && ayudantiaDe(get(uPath).data) == ay
+                       && (d.operativo_id == null || operativoNoFinalizado(d.operativo_id)))
+                    : ((d.operativo_id != null && operativoNoFinalizado(d.operativo_id))
+                       || (exists(uPath)
+                           && get(uPath).data.rol_sistema == 'Brigadista'
+                           && perteneceAGruposACargo(p, get(uPath).data)))))
+          );
+    }
+
+    // Actualización unificada de usuarios/{uid}: calcula camposCambiados() una
+    // sola vez y evalúa de menor a mayor costo (adscripción -> autorización ->
+    // esquema completo) para mantenerse muy por debajo del límite de 1000 expresiones.
+    function puedeActualizarUsuario(uid) {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).affectedKeys();
+      return adscripcionGrupoOperativoValida(d, changed)
+          && (
+            (request.auth.uid == uid
+             && (
+               (resource.data.estatus == 'Pendiente'
+                && d.estatus == 'Pendiente'
+                && changed.hasOnly(camposEditablesPorDuenoPendiente()))
+               || (resource.data.estatus == 'Activo'
+                   && d.estatus == 'Activo'
+                   && changed.hasOnly(camposEditablesPorDuenoActivo()))
+             ))
+            || puedeActualizarUsuarioPorTercero(uid, changed)
+          )
+          && esUsuarioValido(d, uid);
+    }
+
+    // -------------------------------------------------------------
+    // Helpers de estado del operativo padre
+    // -------------------------------------------------------------
+
+    // ¿Existe el operativo y su estatus efectivo es 'Activo'?
+    // Tanto 'Finalizado' como 'Cancelado' quedan cerrados en modo solo lectura.
+    function operativoNoFinalizado(opId) {
+      return exists(/databases/$(database)/documents/operativos/$(opId))
+          && get(/databases/$(database)/documents/operativos/$(opId)).data.get('estatus', 'Activo') == 'Activo';
+    }
+
+    // ¿El operativo no está Finalizado y mantiene recepción abierta?
+    function operativoConRecepcionAbierta(opId) {
+      return operativoNoFinalizado(opId)
+          && get(/databases/$(database)/documents/operativos/$(opId)).data.recepcion_abierta == true;
+    }
+
+    // Inicialización perezosa de operativos/{operativoId}/meta/contador por un
+    // Brigadista Activo en su transacción de autoregistro sobre un operativo legado.
+    function altaContadorPrerregistroBrigadistaValida(operativoId) {
+      let op = get(/databases/$(database)/documents/operativos/$(operativoId)).data;
+      let cupo = op.get('cupo_sugerido', null);
+      let next = request.resource.data.prerregistros_count;
+      let prePath = /databases/$(database)/documents/operativos/$(operativoId)/prerregistros/$(request.auth.uid);
+      return op.get('convocatoria_abierta', false) == true
+          && next == op.get('prerregistros_count', 0) + 1
+          && (cupo == null || next <= cupo)
+          && !exists(prePath)
+          && existsAfter(prePath);
+    }
+
+    function puedeCrearContadorPrerregistros(operativoId) {
+      let p = perfilPropio();
+      let opPath = /databases/$(database)/documents/operativos/$(operativoId);
+      return p.estatus == 'Activo'
+          && (
+            (p.rol_sistema in ['Encargado', 'Administrador']
+             && (!exists(opPath) || operativoNoFinalizado(operativoId)))
+            || (p.rol_sistema == 'Brigadista'
+                && operativoNoFinalizado(operativoId)
+                && altaContadorPrerregistroBrigadistaValida(operativoId))
+          );
+    }
+
+    // Actualización atómica (+1 / -1) de operativos/{operativoId}/meta/contador
+    // por un Brigadista Activo vinculada a su propio prerregistros/{request.auth.uid}.
+    function actualizacionContadorPrerregistroBrigadistaValida(operativoId) {
+      let op = get(/databases/$(database)/documents/operativos/$(operativoId)).data;
+      let cupo = op.get('cupo_sugerido', null);
+      let prev = resource.data.prerregistros_count;
+      let next = request.resource.data.prerregistros_count;
+      let prePath = /databases/$(database)/documents/operativos/$(operativoId)/prerregistros/$(request.auth.uid);
+      return op.get('convocatoria_abierta', false) == true
+          && (
+            (next == prev + 1
+             && (cupo == null || next <= cupo)
+             && !exists(prePath)
+             && existsAfter(prePath))
+            || (next == prev - 1
+                && exists(prePath)
+                && !existsAfter(prePath))
+          );
+    }
+
+    function puedeActualizarContadorPrerregistros(operativoId) {
+      let p = perfilPropio();
+      return p.estatus == 'Activo'
+          && operativoNoFinalizado(operativoId)
+          && (
+            p.rol_sistema in ['Encargado', 'Administrador']
+            || (p.rol_sistema == 'Brigadista'
+                && actualizacionContadorPrerregistroBrigadistaValida(operativoId))
+          );
+    }
+
+    // Actualización unificada de operativos/{operativoId}: lee perfilPropio(),
+    // ayudantiaDe(p) y camposCambiados() una sola vez y separa permisos por rol.
+    // El conteo de prerregistros vive desacoplado en operativos/{operativoId}/meta/contador.
+    function puedeActualizarOperativo(operativoId) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let changed = camposCambiados();
+      return p.estatus == 'Activo'
+          && (
+            (p.rol_sistema == 'Administrador'
+             && !changed.hasAny(['id', 'creado_por_uid', 'creado_por_nombre', 'creado_en']))
+            || (p.rol_sistema == 'Encargado'
+                && !esJefeAyudantiaConAy(p, ay)
+                && changed.hasOnly(['recepcion_abierta', 'convocatoria_abierta',
+                                    'cupo_sugerido', 'modo_qr', 'actualizado_en']))
+          )
+          && esOperativoValido(request.resource.data, operativoId);
+    }
+
+    // -------------------------------------------------------------
+    // Helpers de catálogo de roles operativos
+    // -------------------------------------------------------------
+
+    // ¿El rol operativo en turno pertenece al catálogo oficial o valores legados?
+    function esRolEnTurnoValido(rol) {
+      return rol in ['Búsqueda y Rescate', 'Radios', 'Encargados',
+                     'Abastecedores', 'Atención', 'Sin definir',
+                     'Primeros Auxilios', 'Radiocomunicación',
+                     'Evacuación', 'Logística', 'Encargado', 'Sin asignar'];
+    }
+
+    // Rol operativo predeterminado según la ayudantía del brigadista.
+    function rolOperativoPorAyudantia(ay) {
+      return ay == 'Capacitación' ? 'Búsqueda y Rescate'
+          : ay == 'Tesla' ? 'Radios'
+          : ay == 'Administración de Personal' ? 'Encargados'
+          : ay == 'Logística' ? 'Abastecedores'
+          : ay == 'Socorros' ? 'Atención'
+          : 'Sin definir';
+    }
+
+    // ¿Puede un Encargado/Admin leer o listar operativos/{operativoId}/prerregistros/{uid}?
+    function puedeLeerPrerregistroComoEncargadoOAdmin() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || resource.data.ayudantia == ay
+                    || resource.data.get('ayudantia_slot', 'Ninguna') == ay))
+          );
+    }
+
+    // Sub-helper para crear prerregistro usando el mapa ya leído del operativo padre.
+    function puedeCrearPrerregistroEnOperativo(op, uid) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let esJefe = esJefeAyudantiaConAy(p, ay);
+      return op.get('estatus', 'Activo') == 'Activo'
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (esJefe
+                && request.resource.data.ayudantia == ay
+                && (!('ayudantia_slot' in request.resource.data)
+                    || request.resource.data.ayudantia_slot == ay))
+            || (p.rol_sistema == 'Encargado' && !esJefe)
+            || (request.auth.uid == uid
+                && p.rol_sistema == 'Brigadista'
+                && request.resource.data.origen == 'Autoregistro'
+                && op.get('convocatoria_abierta', false) == true
+                && coincideNombrePerfil(request.resource.data.usuario_nombre, p)
+                && request.resource.data.usuario_cuenta == p.numero_cuenta
+                && request.resource.data.etapa == etapaEfectivaDePerfil(p)
+                && request.resource.data.subgrupo == p.get('subgrupo', '')
+                && request.resource.data.ayudantia == ay
+                && (!('ayudantia_slot' in request.resource.data)
+                    || request.resource.data.ayudantia_slot == ay)
+                && (!('rol_en_turno' in request.resource.data)
+                    || request.resource.data.rol_en_turno == rolOperativoPorAyudantia(ay))
+                && (!('rol_editado_manual' in request.resource.data)
+                    || request.resource.data.rol_editado_manual == false))
+          );
+    }
+
+    // ¿Puede crear operativos/{operativoId}/prerregistros/{uid}? (1 solo get() al padre).
+    function puedeCrearPrerregistro(operativoId, uid) {
+      let opPath = /databases/$(database)/documents/operativos/$(operativoId);
+      return exists(opPath)
+          && puedeCrearPrerregistroEnOperativo(get(opPath).data, uid);
+    }
+
+    // ¿Puede un Encargado/Admin actualizar rol_en_turno en prerregistros/{uid}?
+    function puedeActualizarPrerregistroComoEncargadoOAdmin() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || perteneceAyudantiaLectura(resource.data, ay)))
+          );
+    }
+
+    // Sub-helper para eliminar prerregistro usando el mapa ya leído del operativo padre.
+    function puedeEliminarPrerregistroEnOperativo(op, uid) {
+      let p = perfilPropio();
+      let esJefe = esJefeAyudantiaDePerfil(p);
+      return op.get('estatus', 'Activo') == 'Activo'
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (esJefe && resource.data.ayudantia == ayudantiaDe(p))
+            || (p.rol_sistema == 'Encargado' && !esJefe)
+            || (request.auth.uid == uid
+                && op.get('convocatoria_abierta', false) == true)
+          );
+    }
+
+    // ¿Puede eliminar operativos/{operativoId}/prerregistros/{uid}? (1 solo get() al padre).
+    function puedeEliminarPrerregistro(operativoId, uid) {
+      let opPath = /databases/$(database)/documents/operativos/$(operativoId);
+      return exists(opPath)
+          && puedeEliminarPrerregistroEnOperativo(get(opPath).data, uid);
+    }
+
+    // Helpers para operativos/{operativoId}/presentes/{uid} (candado anti-duplicados)
+    // y asistencias_personal/{asistenciaId}.
+    function puedeLeerPresentePorTercero() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || resource == null
+                    || resource.data.ayudantia_slot == ay))
+          );
+    }
+
+    function puedeCrearPresente(operativoId, uid) {
+      let d = request.resource.data;
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let presPath = /databases/$(database)/documents/operativos/$(operativoId)/presentes/$(uid);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(d.asistencia_id);
+      return operativoConRecepcionAbierta(operativoId)
+          && !exists(presPath)
+          && !exists(asisPath)
+          && existsAfter(asisPath)
+          && getAfter(asisPath).data.usuario_uid == uid
+          && getAfter(asisPath).data.operativo_id == operativoId
+          && getAfter(asisPath).data.ayudantia_slot == d.ayudantia_slot
+          && getAfter(asisPath).data.hora_salida == null
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || d.ayudantia_slot == ay))
+            || (request.auth.uid == uid
+                && d.ayudantia_slot == ay)
+          );
+    }
+
+    function puedeEliminarPresenteExistente(uid) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(resource.data.asistencia_id);
+      return p.estatus == 'Activo'
+          && (
+            request.auth.uid == uid
+            || p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || resource.data.ayudantia_slot == ay))
+          )
+          && exists(asisPath)
+          && existsAfter(asisPath)
+          && getAfter(asisPath).data.hora_salida != null
+          && getAfter(asisPath).data.equipos_bupc_pendientes == 0;
+    }
+
+    function puedeEliminarPresente(operativoId, uid) {
+      return operativoNoFinalizado(operativoId)
+          && (resource == null
+              ? esAdminActivo()
+              : puedeEliminarPresenteExistente(uid));
+    }
+
+    function candadoPresenteCreadoValido(d, asistenciaId) {
+      let presPath = /databases/$(database)/documents/operativos/$(d.operativo_id)/presentes/$(d.usuario_uid);
+      return !exists(presPath)
+          && existsAfter(presPath)
+          && getAfter(presPath).data.asistencia_id == asistenciaId;
+    }
+
+    function candadoPresenteSalidaLiberado(asistenciaId) {
+      let presPath = /databases/$(database)/documents/operativos/$(resource.data.operativo_id)/presentes/$(resource.data.usuario_uid);
+      return !(resource.data.hora_salida == null
+               && request.resource.data.hora_salida != null)
+          || !exists(presPath)
+          || get(presPath).data.asistencia_id != asistenciaId
+          || !existsAfter(presPath);
+    }
+
+    function puedeLeerAsistencia() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || resource.data.usuario_uid == request.auth.uid
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || resource.data.ayudantia_slot == ay))
+          );
+    }
+
+    // Valida el rol_en_turno en auto-registro QR propio: respeta el rol asignado
+    // en prerregistros/{uid} únicamente cuando rol_editado_manual == true; en caso
+    // contrario exige el rol predeterminado según la ayudantía actual del perfil.
+    function rolAutoRegistroAsistenciaValido(opId, rol, ay) {
+      let prePath = /databases/$(database)/documents/operativos/$(opId)/prerregistros/$(request.auth.uid);
+      return (exists(prePath)
+              && get(prePath).data.get('rol_editado_manual', false) == true
+              && 'rol_en_turno' in get(prePath).data)
+          ? rol == get(prePath).data.rol_en_turno
+          : rol == rolOperativoPorAyudantia(ay);
+    }
+
+    // Verifica la prueba criptográfica/secreto de presencia física en auto-registro QR
+    // contra secretos/estatico o secretos/vigente (Plan Spark, sin Cloud Functions).
+    function pruebaQrValida(opId, metodo, prueba) {
+      let op = get(/databases/$(database)/documents/operativos/$(opId)).data;
+      let estPath = /databases/$(database)/documents/operativos/$(opId)/secretos/estatico;
+      let vigPath = /databases/$(database)/documents/operativos/$(opId)/secretos/vigente;
+      return metodo == 'QR_Operativo_Estatico'
+          ? (op.modo_qr == 'estatico'
+             && exists(estPath)
+             && prueba == get(estPath).data.token)
+          : (metodo == 'QR_Operativo_TOTP'
+             && op.modo_qr == 'dinamico'
+             && exists(vigPath)
+             && request.time <= get(vigPath).data.actualizado_en + duration.value(120, 's')
+             && (prueba == get(vigPath).data.nonce
+                 || (get(vigPath).data.nonce_anterior != null
+                     && prueba == get(vigPath).data.nonce_anterior)));
+    }
+
+    function puedeCrearAsistenciaPorRol() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || request.resource.data.ayudantia_slot == ay))
+            || (request.resource.data.usuario_uid == request.auth.uid
+                && coincideNombrePerfil(request.resource.data.usuario_nombre, p)
+                && request.resource.data.usuario_cuenta == p.numero_cuenta
+                && request.resource.data.grupo_operativo == p.grupo_operativo
+                && request.resource.data.ayudantia_slot == ay
+                && rolAutoRegistroAsistenciaValido(request.resource.data.operativo_id,
+                                                   request.resource.data.rol_en_turno,
+                                                   ay)
+                && request.resource.data.estado_operativo == 'En servicio'
+                && request.resource.data.salida_cerrada_manual == false
+                && request.resource.data.signos_vitales == null
+                && request.resource.data.metodo_entrada in ['QR_Operativo_TOTP',
+                                                            'QR_Operativo_Estatico']
+                && 'prueba_qr' in request.resource.data
+                && cadena(request.resource.data.prueba_qr, 6, 128)
+                && pruebaQrValida(request.resource.data.operativo_id,
+                                  request.resource.data.metodo_entrada,
+                                  request.resource.data.prueba_qr))
+          );
+    }
+
+    // -------------------------------------------------------------
+    // Helpers RFC-06B (Puente Candado Duro TESLA)
+    // -------------------------------------------------------------
+
+    function esEquipoOrigenTesla(d) {
+      return d.get('origen_sistema', '') == 'TESLA';
+    }
+
+    function camposOrigenTeslaValidos(d) {
+      return !('origen_sistema' in d)
+          ? (!('activo_tesla_id' in d) && !('prestamo_tesla_id' in d))
+          : (d.origen_sistema == 'TESLA'
+             && d.origen_material == 'BUPC_Asignado'
+             && 'activo_tesla_id' in d && cadena(d.activo_tesla_id, 1, 128)
+             && 'prestamo_tesla_id' in d && cadena(d.prestamo_tesla_id, 1, 128));
+    }
+
+    function presenteCoherenteEquipoTesla(pres, d) {
+      return pres.asistencia_id == d.asistencia_id
+          && (!('ayudantia_slot' in d) || d.ayudantia_slot == pres.ayudantia_slot);
+    }
+
+    function asistenciaCoherenteEquipoTesla(asis, asisAfter) {
+      return asis.hora_salida == null
+          && asisAfter.equipos_bupc_pendientes == asis.equipos_bupc_pendientes + 1;
+    }
+
+    function puedeCrearEquipoTurnoTesla(d) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      let presPath = /databases/$(database)/documents/operativos/$(d.operativo_id)/presentes/$(d.usuario_uid);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(d.asistencia_id);
+      return exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && esEquipoOrigenTesla(d)
+          && exists(presPath)
+          && presenteCoherenteEquipoTesla(get(presPath).data, d)
+          && exists(asisPath)
+          && existsAfter(asisPath)
+          && asistenciaCoherenteEquipoTesla(get(asisPath).data, getAfter(asisPath).data);
+    }
+
+    function puedeActualizarAsistenciaTeslaConPerfil(p) {
+      let prev = resource.data.equipos_bupc_pendientes;
+      let next = request.resource.data.equipos_bupc_pendientes;
+      return (esTeslaActivoDePerfil(p)
+              && (
+                (resource.data.hora_salida == null
+                 && (next == prev + 1 || (prev > 0 && next == prev - 1))
+                 && operativoNoFinalizado(resource.data.operativo_id))
+                || (esJefeTeslaDePerfil(p)
+                    && prev > 0
+                    && next == prev - 1)
+              ))
+          || (p.estatus == 'Activo'
+              && p.rol_sistema == 'Administrador'
+              && prev > 0
+              && next == prev - 1);
+    }
+
+    function puedeActualizarAsistenciaTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarAsistenciaTeslaConPerfil(get(uPath).data);
+    }
+
+    function puedeActualizarAsistenciaPorRol() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let changed = camposCambiados();
+      return p.estatus == 'Activo'
+          && (
+            (operativoNoFinalizado(resource.data.operativo_id)
+             && (
+               (resource.data.usuario_uid == request.auth.uid
+                && resource.data.hora_salida == null
+                && resource.data.equipos_bupc_pendientes == 0
+                && changed.hasOnly(['hora_salida', 'horas_totales',
+                                    'estado_operativo', 'actualizado_en'])
+                && request.resource.data.hora_salida == request.time
+                && request.resource.data.estado_operativo == 'Retirado')
+               || ((p.rol_sistema == 'Administrador'
+                    || (p.rol_sistema == 'Encargado'
+                        && (!esJefeAyudantiaConAy(p, ay)
+                            || resource.data.ayudantia_slot == ay)))
+                   && changed.hasOnly(['rol_en_turno', 'estado_operativo',
+                                       'signos_vitales', 'equipos_bupc_pendientes',
+                                       'hora_salida', 'horas_totales',
+                                       'salida_cerrada_manual', 'actualizado_en'])
+                   && candadoDuroRespetado())
+             ))
+            || (p.rol_sistema == 'Administrador'
+                && changed.hasOnly(['equipos_bupc_pendientes', 'actualizado_en'])
+                && request.resource.data.equipos_bupc_pendientes <= resource.data.equipos_bupc_pendientes)
+          );
+    }
+
+    function puedeLeerEquipoTurno() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            resource.data.usuario_uid == request.auth.uid
+            || p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || resource.data.ayudantia_slot == ay))
+            || (esTeslaActivoDePerfil(p)
+                && esEquipoOrigenTesla(resource.data))
+          );
+    }
+
+    function puedeGestionarEquipoComoEncargadoOAdmin(asistenciaId) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(asistenciaId);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || (exists(asisPath)
+                        && get(asisPath).data.ayudantia_slot == ay)))
+          );
+    }
+
+    function puedeCrearEquipoPropio(d) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(d.asistencia_id);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && d.usuario_uid == request.auth.uid
+          && d.origen_material == 'Propio'
+          && d.estado_reporte in ['OK', 'Con_Falla']
+          && coincideNombrePerfil(d.usuario_nombre, p)
+          && (!('ayudantia_slot' in d) || d.ayudantia_slot == ay)
+          && exists(asisPath)
+          && get(asisPath).data.usuario_uid == request.auth.uid
+          && get(asisPath).data.operativo_id == d.operativo_id
+          && get(asisPath).data.ayudantia_slot == ay;
+    }
+
+    function puedeActualizarEquipoTurnoTeslaConPerfil(p) {
+      let d = request.resource.data;
+      let changed = camposCambiados();
+      let camposGestion = ['estado_reporte', 'falla_reportada', 'devuelto',
+                           'devuelto_en', 'devuelto_por_uid', 'acta_incidencia',
+                           'actualizado_en'];
+      let esAdmin = p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esJefeTeslaDePerfil(p);
+      return p.estatus == 'Activo'
+          && !changed.hasAny(['id', 'asistencia_id', 'operativo_id', 'usuario_uid',
+                              'usuario_nombre', 'nombre_articulo', 'codigo_inventario',
+                              'origen_material', 'creado_por_uid', 'creado_en',
+                              'creado_por_nombre', 'operativo_nombre', 'cantidad',
+                              'ayudantia_slot', 'origen_sistema', 'activo_tesla_id',
+                              'prestamo_tesla_id'])
+          && resource.data.devuelto == false
+          && resource.data.acta_incidencia == null
+          && (
+            (operativoNoFinalizado(resource.data.operativo_id)
+             && (
+               (resource.data.usuario_uid == request.auth.uid
+                && changed.hasOnly(['estado_reporte', 'falla_reportada',
+                                    'actualizado_en'])
+                && d.estado_reporte in ['OK', 'Con_Falla'])
+               || ((esTesla || esAdmin)
+                   && changed.hasOnly(['devuelto', 'estado_reporte',
+                                       'devuelto_en', 'devuelto_por_uid',
+                                       'actualizado_en'])
+                   && d.devuelto == true
+                   && d.estado_reporte == 'Devuelto'
+                   && d.devuelto_en == request.time
+                   && d.devuelto_por_uid == request.auth.uid)
+               || ((esJefe || esAdmin)
+                   && changed.hasOnly(camposGestion)
+                   && d.estado_reporte == 'Incidencia'
+                   && d.acta_incidencia != null)
+             ))
+            || ((esJefe || esAdmin)
+                && changed.hasOnly(camposGestion)
+                && d.estado_reporte in ['Devuelto', 'Incidencia']
+                && (d.devuelto == true || d.acta_incidencia != null))
+          );
+    }
+
+    function puedeActualizarEquipoTurnoTesla() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return exists(uPath)
+          && puedeActualizarEquipoTurnoTeslaConPerfil(get(uPath).data);
+    }
+
+    function puedeActualizarEquipoTurno() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let changed = camposCambiados();
+      let camposGestion = ['estado_reporte', 'falla_reportada', 'devuelto',
+                           'devuelto_en', 'devuelto_por_uid', 'acta_incidencia',
+                           'actualizado_en'];
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(resource.data.asistencia_id);
+      return p.estatus == 'Activo'
+          && (
+            (operativoNoFinalizado(resource.data.operativo_id)
+             && (
+               ((p.rol_sistema == 'Administrador'
+                 || (p.rol_sistema == 'Encargado'
+                     && (!esJefeAyudantiaConAy(p, ay)
+                         || (exists(asisPath)
+                             && get(asisPath).data.ayudantia_slot == ay))))
+                && changed.hasOnly(camposGestion))
+               || (resource.data.usuario_uid == request.auth.uid
+                   && resource.data.devuelto == false
+                   && resource.data.acta_incidencia == null
+                   && changed.hasOnly(['estado_reporte', 'falla_reportada',
+                                       'actualizado_en'])
+                   && request.resource.data.estado_reporte in ['OK', 'Con_Falla'])
+             ))
+            || (p.rol_sistema == 'Administrador'
+                && changed.hasOnly(camposGestion)
+                && resource.data.origen_material == 'BUPC_Asignado'
+                && request.resource.data.estado_reporte in ['Devuelto', 'Incidencia']
+                && (request.resource.data.devuelto == true
+                    || request.resource.data.acta_incidencia != null))
+          );
+    }
+
+    function puedeLeerEvidenciaEquipo() {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let eqPath = /databases/$(database)/documents/equipos_turno/$(resource.data.equipo_id);
+      let asisPath = /databases/$(database)/documents/asistencias_personal/$(resource.data.asistencia_id);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (esJefeTeslaDePerfil(p)
+                && exists(eqPath)
+                && esEquipoOrigenTesla(get(eqPath).data))
+            || (p.rol_sistema == 'Encargado'
+                && (!esJefeAyudantiaConAy(p, ay)
+                    || ((exists(eqPath) && 'ayudantia_slot' in get(eqPath).data)
+                        ? get(eqPath).data.ayudantia_slot == ay
+                        : (exists(asisPath) && get(asisPath).data.ayudantia_slot == ay))))
+          );
+    }
+
+    // -------------------------------------------------------------
+    // Utilidades de validación
+    // -------------------------------------------------------------
+
+    // Campos modificados en una actualización
+    function camposCambiados() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Cadena con longitud dentro de [min, max]
+    function cadena(valor, min, max) {
+      return valor is string && valor.size() >= min && valor.size() <= max;
+    }
+
+    // Cadena con longitud máxima [0, max]
+    function cadenaMax(valor, max) {
+      return valor is string && valor.size() <= max;
+    }
+
+    // Cadena con longitud dentro de [min, max] o null
+    function cadenaONull(valor, min, max) {
+      return valor == null || cadena(valor, min, max);
+    }
+
+    // -------------------------------------------------------------
+    // Listas de campos de usuarios
+    // -------------------------------------------------------------
+
+    // 28 campos obligatorios base (retrocompatibilidad total con v1.0)
+    function camposUsuarioBase() {
+      return ['uid', 'correo', 'nombres', 'apellido_paterno', 'apellido_materno',
+              'fecha_nacimiento', 'sexo', 'telefono_fijo', 'celular',
+              'celular_con_whatsapp', 'nivel_academico', 'escuela_carrera',
+              'numero_cuenta', 'tipo_sangre', 'alergias',
+              'padecimientos_medicamentos', 'contacto_emergencia_nombre',
+              'contacto_emergencia_telefono', 'grupo_operativo', 'ayudantia_slot',
+              'rol_sistema', 'autorizado_radio', 'clave_personal_radio', 'estatus',
+              'qr_codigo_unico', 'tiene_foto', 'creado_en', 'actualizado_en'];
+    }
+
+    // Campos opcionales v1.1 (jerarquía escalable, radio y contacto de emergencia)
+    function camposUsuarioOpcionales() {
+      return ['etapa', 'subgrupo', 'ayudantia', 'grupos_a_cargo', 'clave_radio',
+              'contacto_emergencia_parentesco'];
+    }
+
+    // Campos que el dueño en estatus 'Pendiente' puede corregir antes de su aprobación
+    function camposEditablesPorDuenoPendiente() {
+      return ['nombres', 'apellido_paterno', 'apellido_materno', 'fecha_nacimiento',
+              'sexo', 'telefono_fijo', 'celular', 'celular_con_whatsapp',
+              'nivel_academico', 'escuela_carrera', 'numero_cuenta', 'tipo_sangre',
+              'alergias', 'padecimientos_medicamentos', 'contacto_emergencia_nombre',
+              'contacto_emergencia_parentesco', 'contacto_emergencia_telefono',
+              'actualizado_en'];
+    }
+
+    // Campos operativos/médicos no identitarios que el dueño 'Activo' puede modificar
+    function camposEditablesPorDuenoActivo() {
+      return ['telefono_fijo', 'celular', 'celular_con_whatsapp', 'tipo_sangre',
+              'alergias', 'padecimientos_medicamentos', 'contacto_emergencia_nombre',
+              'contacto_emergencia_parentesco', 'contacto_emergencia_telefono',
+              'tiene_foto', 'actualizado_en'];
+    }
+
+    // Campos que un Administrador Activo puede modificar (incluye corrección de identidad)
+    function camposEditablesPorAdmin() {
+      return ['nombres', 'apellido_paterno', 'apellido_materno', 'numero_cuenta',
+              'grupo_operativo', 'ayudantia_slot', 'etapa', 'subgrupo', 'ayudantia',
+              'grupos_a_cargo', 'rol_sistema', 'autorizado_radio',
+              'clave_personal_radio', 'clave_radio', 'estatus',
+              'qr_codigo_unico', 'actualizado_en'];
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: usuarios (se usa en create Y en update)
+    // -------------------------------------------------------------
+    function esUsuarioValido(d, uid) {
+      let base = camposUsuarioBase();
+      let keys = d.keys();
+      let ayudantias = ['Capacitación', 'Administración de Personal', 'Tesla',
+                        'Socorros', 'Logística', 'Ninguna'];
+      return keys.hasAll(base)
+          && keys.hasOnly(base.concat(camposUsuarioOpcionales()))
+          && d.uid == uid
+          && cadena(d.correo, 3, 254)
+          && cadena(d.nombres, 1, 80)
+          && cadena(d.apellido_paterno, 1, 60)
+          && cadenaMax(d.apellido_materno, 60)
+          && d.fecha_nacimiento is string
+          && d.fecha_nacimiento.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && d.sexo in ['Mujer', 'Hombre', 'Prefiero no decir']
+          && cadenaMax(d.telefono_fijo, 20)
+          && cadena(d.celular, 1, 20)
+          && d.celular_con_whatsapp is bool
+          && d.nivel_academico in ['Media Superior', 'Superior', 'Egresado',
+                                   'Estudiante externo UdeC']
+          && cadena(d.escuela_carrera, 1, 120)
+          && cadena(d.numero_cuenta, 1, 12)
+          && d.tipo_sangre in ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-']
+          && cadenaMax(d.alergias, 300)
+          && cadenaMax(d.padecimientos_medicamentos, 500)
+          && cadena(d.contacto_emergencia_nombre, 1, 120)
+          && cadena(d.contacto_emergencia_telefono, 1, 20)
+          && d.grupo_operativo in ['Alfa', 'Omega', 'Ninguno']
+          && d.ayudantia_slot in ayudantias
+          && d.rol_sistema in ['Brigadista', 'Encargado', 'Administrador']
+          && d.autorizado_radio is bool
+          && cadenaONull(d.clave_personal_radio, 1, 10)
+          && d.estatus in ['Pendiente', 'Activo', 'Inactivo']
+          && cadenaONull(d.qr_codigo_unico, 1, 64)
+          && d.tiene_foto is bool
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp
+          && (!('etapa' in d) || d.etapa in ['Alfa', 'Omega', 'SIERRA', 'Grupo Operativo'])
+          && (!('subgrupo' in d) || cadenaMax(d.subgrupo, 60))
+          && (!('ayudantia' in d) || d.ayudantia in ayudantias)
+          && (!('grupos_a_cargo' in d)
+              || (d.grupos_a_cargo is list && d.grupos_a_cargo.size() <= 30))
+          && (!('clave_radio' in d) || d.clave_radio == null || cadenaMax(d.clave_radio, 20))
+          && (!('contacto_emergencia_parentesco' in d)
+              || cadenaMax(d.contacto_emergencia_parentesco, 60));
+    }
+
+    // Valores iniciales obligatorios al registrarse (anti-escalamiento)
+    function tieneValoresIniciales(d) {
+      return d.correo == request.auth.token.email
+          && d.estatus == 'Pendiente'
+          && d.rol_sistema == 'Brigadista'
+          && d.autorizado_radio == false
+          && d.grupo_operativo == 'Ninguno'
+          && d.ayudantia_slot == 'Ninguna'
+          && d.clave_personal_radio == null
+          && d.qr_codigo_unico == null
+          && d.tiene_foto == false
+          && d.creado_en == request.time
+          && d.actualizado_en == request.time
+          && (!('grupos_a_cargo' in d) || d.grupos_a_cargo.size() == 0)
+          && (!('ayudantia' in d) || d.ayudantia == 'Ninguna')
+          && (!('clave_radio' in d) || d.clave_radio == null || d.clave_radio == '')
+          && (!('subgrupo' in d) || d.subgrupo == '' || d.subgrupo == 'Ninguno');
+    }
+
+    function tieneAyudantiaGrupoOperativo(d, changed) {
+      let ay = d.get('ayudantia', 'Ninguna');
+      let slot = d.get('ayudantia_slot', 'Ninguna');
+      return d.get('subgrupo', '') == ''
+          && (ay != 'Ninguna' || slot != 'Ninguna')
+          && (!('ayudantia' in changed) || ay != 'Ninguna')
+          && (!('ayudantia_slot' in changed) || slot != 'Ninguna');
+    }
+
+    // Regla BUPC: al asignar o modificar adscripción a 'Grupo Operativo', es obligatorio
+    // contar con una ayudantía válida (distinta de 'Ninguna') y no tener subgrupo formativo.
+    // Solo se evalúa cuando se modifican campos de adscripción para no bloquear cuentas
+    // legadas que leen su perfil o actualizan su Ficha de Emergencia / datos personales.
+    function adscripcionGrupoOperativoValida(d, changed) {
+      return !changed.hasAny(['etapa', 'ayudantia', 'ayudantia_slot', 'grupo_operativo', 'subgrupo'])
+          || d.get('etapa', '') != 'Grupo Operativo'
+          || tieneAyudantiaGrupoOperativo(d, changed);
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: perfiles_operativos (create Y update)
+    // -------------------------------------------------------------
+    function esPerfilOperativoValido(d, uid) {
+      let camposPermitidos = ['uid', 'nombre_completo', 'numero_cuenta', 'estatus',
+                              'etapa', 'subgrupo', 'ayudantia', 'grupo_operativo',
+                              'ayudantia_slot', 'qr_codigo_unico', 'clave_radio',
+                              'actualizado_en'];
+      return d.keys().hasAll(['uid', 'nombre_completo', 'estatus', 'actualizado_en'])
+          && d.keys().hasOnly(camposPermitidos)
+          && d.uid == uid
+          && cadena(d.nombre_completo, 1, 200)
+          && (!('numero_cuenta' in d) || cadena(d.numero_cuenta, 1, 12))
+          && d.estatus in ['Pendiente', 'Activo', 'Inactivo']
+          && (!('etapa' in d) || d.etapa in ['Alfa', 'Omega', 'SIERRA', 'Grupo Operativo', 'Ninguno'])
+          && (!('subgrupo' in d) || cadenaONull(d.subgrupo, 0, 60))
+          && (!('ayudantia' in d)
+              || d.ayudantia in ['Capacitación', 'Administración de Personal',
+                                 'Tesla', 'Socorros', 'Logística', 'Ninguna'])
+          && (!('grupo_operativo' in d) || d.grupo_operativo in ['Alfa', 'Omega', 'Ninguno'])
+          && (!('ayudantia_slot' in d)
+              || d.ayudantia_slot in ['Capacitación', 'Administración de Personal',
+                                      'Tesla', 'Socorros', 'Logística', 'Ninguna'])
+          && (!('qr_codigo_unico' in d) || cadenaONull(d.qr_codigo_unico, 1, 64))
+          && (!('clave_radio' in d) || cadenaONull(d.clave_radio, 0, 20))
+          && d.actualizado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: catalogos (create Y update)
+    // -------------------------------------------------------------
+    function esCatalogoValido(d, catalogoId) {
+      let campos = ['id', 'nombre', 'items', 'actualizado_en', 'actualizado_por_uid'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == catalogoId
+          && cadena(d.nombre, 1, 120)
+          && d.items is list
+          && d.items.size() <= 100
+          && d.actualizado_en == request.time
+          && d.actualizado_por_uid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: incidencias_personal (solo create)
+    // -------------------------------------------------------------
+    function esIncidenciaPersonalValida(d, incidenciaId) {
+      let campos = ['id', 'usuario_uid', 'usuario_nombre', 'operativo_id',
+                    'tipo', 'gravedad', 'descripcion', 'creado_por_uid',
+                    'creado_por_nombre', 'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == incidenciaId
+          && cadena(d.usuario_uid, 1, 128)
+          && cadena(d.usuario_nombre, 1, 200)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && d.tipo in ['Falta', 'Retardo', 'Conducta', 'Incumplimiento',
+                        'Reconocimiento', 'Observación']
+          && d.gravedad in ['Baja', 'Media', 'Alta']
+          && cadena(d.descripcion, 1, 1000)
+          && d.creado_por_uid == request.auth.uid
+          && cadena(d.creado_por_nombre, 1, 200)
+          && d.creado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Autorización y validador de dominio: auditoria_eventos
+    // -------------------------------------------------------------
+    function puedeCrearEventoAuditoria(d) {
+      let p = perfilPropio();
+      let ay = ayudantiaDe(p);
+      let esJefe = esJefeAyudantiaConAy(p, ay);
+      return isSignedIn()
+          && p.estatus == 'Activo'
+          && (
+            p.rol_sistema == 'Administrador'
+            || (esJefe
+                && (d.tipo in ['CREACION_OPERATIVO', 'ASIGNACION_EQUIPO',
+                               'DEVOLUCION_EQUIPO', 'ACTA_INCIDENCIA',
+                               'SALIDA_MANUAL', 'INTENTO_ACCESO_INACTIVO',
+                               'INCIDENCIA_PERSONAL', 'ACTUALIZACION_PERSONAL',
+                               'PROMOCION_LOTE']
+                    || (p.autorizado_radio == true
+                        && d.tipo in ['CREACION_CANAL_RADIO', 'EDICION_BITACORA_RADIO'])
+                    || (ay == 'Tesla'
+                        && d.tipo in ['ASIGNACION_RADIO',
+                                      'APERTURA_EVENTO_CECOM',
+                                      'CIERRE_EVENTO_CECOM',
+                                      'EDICION_CATALOGO_CLAVES',
+                                      'SYNC_OPERADORES_RADIO'])))
+            || (p.rol_sistema == 'Encargado'
+                && !esJefe
+                && (d.tipo in ['CREACION_OPERATIVO', 'CAMBIO_RECEPCION_OPERATIVO',
+                               'CAMBIO_CONVOCATORIA_OPERATIVO', 'CAMBIO_MODO_QR',
+                               'ASIGNACION_EQUIPO', 'DEVOLUCION_EQUIPO',
+                               'ACTA_INCIDENCIA', 'SALIDA_MANUAL',
+                               'INTENTO_ACCESO_INACTIVO', 'INCIDENCIA_PERSONAL',
+                               'ACTUALIZACION_PERSONAL', 'PROMOCION_LOTE']
+                    || (p.autorizado_radio == true
+                        && d.tipo in ['CREACION_CANAL_RADIO', 'EDICION_BITACORA_RADIO'])))
+          );
+    }
+
+    function esEventoValido(d) {
+      let camposBase = ['tipo', 'actor_uid', 'actor_nombre', 'objetivo_uid',
+                        'objetivo_nombre', 'detalle', 'creado_en'];
+      let keys = d.keys();
+      return keys.hasAll(camposBase)
+          && keys.hasOnly(camposBase.concat(['valor_anterior', 'valor_nuevo']))
+          && d.tipo in ['APROBACION_USUARIO', 'RECHAZO_USUARIO', 'BAJA_USUARIO',
+                        'CAMBIO_ROL', 'CREACION_OPERATIVO',
+                        'CAMBIO_RECEPCION_OPERATIVO',
+                        'CAMBIO_CONVOCATORIA_OPERATIVO', 'CAMBIO_MODO_QR',
+                        'ASIGNACION_EQUIPO', 'DEVOLUCION_EQUIPO', 'ACTA_INCIDENCIA',
+                        'SALIDA_MANUAL', 'INTENTO_ACCESO_INACTIVO',
+                        'CREACION_CANAL_RADIO', 'EDICION_BITACORA_RADIO',
+                        'SEED_CLAVES_REBACE', 'EDICION_CATALOGO_CLAVES',
+                        'ACTUALIZACION_PERSONAL', 'ASIGNACION_RADIO',
+                        'FINALIZACION_OPERATIVO', 'CANCELACION_OPERATIVO',
+                        'ELIMINACION_OPERATIVO', 'INCIDENCIA_PERSONAL',
+                        'EDICION_CATALOGO_SUBGRUPOS', 'PROMOCION_LOTE',
+                        'CORRECCION_IDENTIDAD', 'APERTURA_EVENTO_CECOM',
+                        'CIERRE_EVENTO_CECOM', 'SYNC_OPERADORES_RADIO']
+          && d.actor_uid == request.auth.uid
+          && cadena(d.actor_nombre, 1, 200)
+          && cadena(d.objetivo_uid, 1, 128)
+          && cadena(d.objetivo_nombre, 1, 200)
+          && cadena(d.detalle, 0, 500)
+          && d.creado_en == request.time
+          && (!('valor_anterior' in d) || cadenaONull(d.valor_anterior, 0, 500))
+          && (!('valor_nuevo' in d) || cadenaONull(d.valor_nuevo, 0, 500))
+          && (d.tipo != 'CORRECCION_IDENTIDAD'
+              || ('valor_anterior' in d
+                  && 'valor_nuevo' in d
+                  && cadena(d.valor_anterior, 1, 500)
+                  && cadena(d.valor_nuevo, 1, 500)));
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: fotos_perfiles (se usa en create Y update)
+    // -------------------------------------------------------------
+    function esFotoPerfilValida(d, uid) {
+      let campos = ['uid', 'imagen_webp_base64', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.uid == uid
+          && d.imagen_webp_base64 is string
+          && d.imagen_webp_base64.size() >= 50
+          && d.imagen_webp_base64.size() <= 160000
+          && d.imagen_webp_base64.matches('^data:image/(webp|jpeg);base64,[A-Za-z0-9+/=]+$')
+          && d.actualizado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: operativos (se usa en create Y update)
+    // -------------------------------------------------------------
+    function esOperativoValido(d, operativoId) {
+      let camposBase = ['id', 'nombre', 'categoria', 'sede', 'fecha_inicio',
+                        'fecha_fin', 'descripcion', 'recepcion_abierta', 'modo_qr',
+                        'creado_por_uid', 'creado_por_nombre', 'creado_en',
+                        'actualizado_en'];
+      let keys = d.keys();
+      return keys.hasAll(camposBase)
+          && keys.hasOnly(camposBase.concat(['qr_token_estatico', 'estatus',
+                                             'convocatoria_abierta', 'cupo_sugerido',
+                                             'prerregistros_count']))
+          && d.id == operativoId
+          && cadena(d.nombre, 1, 120)
+          && d.categoria in ['Operativos Masivos', 'Proyectos y Soporte Técnico',
+                             'Guardias Ordinarias',
+                             'Capacitaciones, Simulacros y Difusión']
+          && cadena(d.sede, 1, 120)
+          && cadena(d.fecha_inicio, 10, 20)
+          && cadena(d.fecha_fin, 0, 20)
+          && cadena(d.descripcion, 0, 500)
+          && d.recepcion_abierta is bool
+          && d.modo_qr in ['estatico', 'dinamico']
+          && (!('qr_token_estatico' in d) || cadena(d.qr_token_estatico, 1, 128))
+          && (!('estatus' in d) || d.estatus in ['Activo', 'Finalizado', 'Cancelado'])
+          && (!('convocatoria_abierta' in d) || d.convocatoria_abierta is bool)
+          && (!('cupo_sugerido' in d)
+              || d.cupo_sugerido == null
+              || (d.cupo_sugerido is int && d.cupo_sugerido >= 1 && d.cupo_sugerido <= 1000))
+          && (!('prerregistros_count' in d)
+              || (d.prerregistros_count is int && d.prerregistros_count >= 0))
+          && cadena(d.creado_por_uid, 1, 128)
+          && cadena(d.creado_por_nombre, 1, 200)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp;
+    }
+
+    // -------------------------------------------------------------
+    // Validadores de dominio: secretos QR y candado presentes/{uid}
+    // -------------------------------------------------------------
+    function esSecretoEstaticoValido(d) {
+      let campos = ['token', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && cadena(d.token, 8, 128)
+          && d.actualizado_en == request.time;
+    }
+
+    function esSecretoVigenteValido(d) {
+      let campos = ['nonce', 'nonce_anterior', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && cadena(d.nonce, 6, 64)
+          && cadenaONull(d.nonce_anterior, 6, 64)
+          && d.actualizado_en == request.time;
+    }
+
+    function esPresenteValido(d, uid, operativoId) {
+      let campos = ['asistencia_id', 'usuario_uid', 'operativo_id',
+                    'ayudantia_slot', 'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && cadena(d.asistencia_id, 1, 128)
+          && d.usuario_uid == uid
+          && d.operativo_id == operativoId
+          && d.ayudantia_slot in ['Capacitación', 'Administración de Personal',
+                                  'Tesla', 'Socorros', 'Logística', 'Ninguna']
+          && d.creado_en == request.time;
+    }
+
+    function esContadorPrerregistrosValido(d) {
+      let campos = ['prerregistros_count', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.prerregistros_count is int
+          && d.prerregistros_count >= 0
+          && d.actualizado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: operativos/{operativoId}/prerregistros/{uid}
+    // -------------------------------------------------------------
+    function esPrerregistroValido(d, uid) {
+      let camposBase = ['usuario_uid', 'usuario_nombre', 'usuario_cuenta', 'etapa',
+                        'subgrupo', 'ayudantia', 'origen', 'registrado_por_uid',
+                        'fecha_registro'];
+      let keys = d.keys();
+      return keys.hasAll(camposBase)
+          && keys.hasOnly(camposBase.concat(['ayudantia_slot', 'rol_en_turno',
+                                             'rol_editado_manual', 'actualizado_en']))
+          && d.usuario_uid == uid
+          && cadena(d.usuario_nombre, 1, 200)
+          && cadena(d.usuario_cuenta, 1, 12)
+          && d.etapa in ['Alfa', 'Omega', 'SIERRA', 'Grupo Operativo']
+          && cadenaMax(d.subgrupo, 60)
+          && d.ayudantia in ['Capacitación', 'Administración de Personal',
+                             'Tesla', 'Socorros', 'Logística', 'Ninguna']
+          && d.origen in ['Autoregistro', 'Manual_Encargado']
+          && cadena(d.registrado_por_uid, 1, 128)
+          && d.fecha_registro is timestamp
+          && (!('ayudantia_slot' in d) || d.ayudantia_slot == d.ayudantia)
+          && (!('rol_en_turno' in d) || esRolEnTurnoValido(d.rol_en_turno))
+          && (!('rol_editado_manual' in d) || d.rol_editado_manual is bool)
+          && (!('actualizado_en' in d) || d.actualizado_en is timestamp);
+    }
+
+    // -------------------------------------------------------------
+    // Validador auxiliar: signos_vitales (mapa o null)
+    // -------------------------------------------------------------
+    function esSignosVitalesValidos(sv) {
+      let campos = ['spo2', 'fc', 'fr', 'ta', 'temp', 'tomado_en', 'tomado_por'];
+      return sv == null
+          || (sv is map
+              && sv.keys().hasAll(campos)
+              && sv.keys().hasOnly(campos)
+              && (sv.spo2 == null || sv.spo2 is number || cadena(sv.spo2, 0, 20))
+              && (sv.fc == null || sv.fc is number || cadena(sv.fc, 0, 20))
+              && (sv.fr == null || sv.fr is number || cadena(sv.fr, 0, 20))
+              && (sv.ta == null || sv.ta is number || cadena(sv.ta, 0, 20))
+              && (sv.temp == null || sv.temp is number || cadena(sv.temp, 0, 20))
+              && (sv.tomado_en == null || sv.tomado_en is timestamp || cadena(sv.tomado_en, 0, 40))
+              && cadenaONull(sv.tomado_por, 0, 200));
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: asistencias_personal (create Y update)
+    // -------------------------------------------------------------
+    function esAsistenciaValida(d, asistenciaId) {
+      let camposBase = ['id', 'operativo_id', 'operativo_nombre', 'usuario_uid',
+                        'usuario_nombre', 'usuario_cuenta', 'grupo_operativo',
+                        'ayudantia_slot', 'rol_en_turno', 'estado_operativo',
+                        'signos_vitales', 'metodo_entrada', 'hora_entrada',
+                        'hora_salida', 'horas_totales', 'salida_cerrada_manual',
+                        'equipos_bupc_pendientes', 'registrado_por_uid',
+                        'creado_en', 'actualizado_en'];
+      return d.keys().hasAll(camposBase)
+          && d.keys().hasOnly(camposBase.concat(['prueba_qr']))
+          && d.id == asistenciaId
+          && cadena(d.operativo_id, 1, 128)
+          && cadena(d.operativo_nombre, 1, 120)
+          && cadena(d.usuario_uid, 1, 128)
+          && cadena(d.usuario_nombre, 1, 200)
+          && cadena(d.usuario_cuenta, 1, 12)
+          && d.grupo_operativo in ['Alfa', 'Omega', 'Ninguno']
+          && d.ayudantia_slot in ['Capacitación', 'Administración de Personal',
+                                  'Tesla', 'Socorros', 'Logística', 'Ninguna']
+          && esRolEnTurnoValido(d.rol_en_turno)
+          && d.estado_operativo in ['En servicio', 'En descanso', 'Reserva', 'Retirado']
+          && esSignosVitalesValidos(d.signos_vitales)
+          && d.metodo_entrada in ['QR_Operativo_TOTP', 'QR_Operativo_Estatico',
+                                  'QR_Credencial', 'Manual']
+          && d.hora_entrada is timestamp
+          && (d.hora_salida == null || d.hora_salida is timestamp)
+          && (d.horas_totales == null || (d.horas_totales is number && d.horas_totales >= 0))
+          && d.salida_cerrada_manual is bool
+          && d.equipos_bupc_pendientes is int
+          && d.equipos_bupc_pendientes >= 0
+          && cadena(d.registrado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp
+          && (!('prueba_qr' in d) || cadenaONull(d.prueba_qr, 1, 128));
+    }
+
+    // Candado Duro de Salida (servidor): nadie puede registrar o modificar
+    // hora_salida mientras existan equipos BUPC pendientes de devolución.
+    function candadoDuroRespetado() {
+      return request.resource.data.hora_salida == resource.data.hora_salida
+          || (resource.data.equipos_bupc_pendientes == 0
+              && request.resource.data.equipos_bupc_pendientes == 0);
+    }
+
+    // -------------------------------------------------------------
+    // Validador auxiliar: acta_incidencia (mapa o null)
+    // -------------------------------------------------------------
+    function esActaIncidenciaValida(a) {
+      let campos = ['motivo', 'evidencia_id', 'registrado_por_uid',
+                    'registrado_por_nombre', 'registrado_en'];
+      return a == null
+          || (a is map
+              && a.keys().hasAll(campos)
+              && a.keys().hasOnly(campos)
+              && cadena(a.motivo, 1, 400)
+              && cadenaONull(a.evidencia_id, 0, 128)
+              && cadena(a.registrado_por_uid, 1, 128)
+              && cadena(a.registrado_por_nombre, 1, 200)
+              && (a.registrado_en is timestamp || cadena(a.registrado_en, 1, 40)));
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: equipos_turno (create Y update)
+    // -------------------------------------------------------------
+    function esEquipoTurnoValido(d, equipoId) {
+      let camposBase = ['id', 'asistencia_id', 'operativo_id', 'usuario_uid',
+                        'usuario_nombre', 'nombre_articulo', 'codigo_inventario',
+                        'origen_material', 'estado_reporte', 'falla_reportada',
+                        'devuelto', 'devuelto_en', 'devuelto_por_uid',
+                        'acta_incidencia', 'creado_por_uid', 'creado_en',
+                        'actualizado_en'];
+      return d.keys().hasAll(camposBase)
+          && d.keys().hasOnly(camposBase.concat(['creado_por_nombre',
+                                                 'operativo_nombre',
+                                                 'cantidad',
+                                                 'ayudantia_slot',
+                                                 'origen_sistema',
+                                                 'activo_tesla_id',
+                                                 'prestamo_tesla_id']))
+          && d.id == equipoId
+          && cadena(d.asistencia_id, 1, 128)
+          && cadena(d.operativo_id, 1, 128)
+          && cadena(d.usuario_uid, 1, 128)
+          && cadena(d.usuario_nombre, 1, 200)
+          && cadena(d.nombre_articulo, 1, 120)
+          && cadena(d.codigo_inventario, 0, 60)
+          && d.origen_material in ['BUPC_Asignado', 'Propio']
+          && d.estado_reporte in ['OK', 'Con_Falla', 'Devuelto', 'Incidencia']
+          && cadena(d.falla_reportada, 0, 400)
+          && d.devuelto is bool
+          && (d.devuelto_en == null || d.devuelto_en is timestamp)
+          && cadenaONull(d.devuelto_por_uid, 1, 128)
+          && esActaIncidenciaValida(d.acta_incidencia)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp
+          && (!('creado_por_nombre' in d) || cadena(d.creado_por_nombre, 0, 200))
+          && (!('operativo_nombre' in d) || cadena(d.operativo_nombre, 0, 120))
+          && (!('cantidad' in d)
+              || (d.cantidad is int && d.cantidad >= 1 && d.cantidad <= 99))
+          && (!('ayudantia_slot' in d)
+              || d.ayudantia_slot in ['Capacitación', 'Administración de Personal',
+                                      'Tesla', 'Socorros', 'Logística', 'Ninguna'])
+          && camposOrigenTeslaValidos(d);
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: evidencias_equipos (solo create)
+    // -------------------------------------------------------------
+    function esEvidenciaEquipoValida(d, evidenciaId) {
+      let campos = ['id', 'equipo_id', 'asistencia_id', 'operativo_id',
+                    'imagen_webp_base64', 'creado_por_uid', 'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == evidenciaId
+          && cadena(d.equipo_id, 1, 128)
+          && cadena(d.asistencia_id, 1, 128)
+          && cadena(d.operativo_id, 1, 128)
+          && d.imagen_webp_base64 is string
+          && d.imagen_webp_base64.size() >= 50
+          && d.imagen_webp_base64.size() <= 160000
+          && d.imagen_webp_base64.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$')
+          && d.creado_por_uid == request.auth.uid
+          && d.creado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: canales_radio (create Y update)
+    // -------------------------------------------------------------
+    function esCanalRadioValido(d, canalId) {
+      let campos = ['id', 'operativo_id', 'nombre_canal', 'frecuencia_etiqueta',
+                    'unidades_participantes', 'creado_por', 'creado_por_uid',
+                    'creado_en', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == canalId
+          && cadena(d.operativo_id, 1, 128)
+          && cadena(d.nombre_canal, 1, 80)
+          && cadena(d.frecuencia_etiqueta, 0, 40)
+          && d.unidades_participantes is list
+          && d.unidades_participantes.size() <= 50
+          && cadena(d.creado_por, 1, 200)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: bitacora_radio_registros (create Y update)
+    // -------------------------------------------------------------
+    function esRegistroBitacoraRadioValido(d, registroId) {
+      let campos = ['id', 'canal_id', 'operativo_id', 'hora_original', 'origen',
+                    'destinos', 'actividades', 'registrado_por',
+                    'registrado_por_uid', 'fue_editado',
+                    'actividad_original_respaldo', 'editado_en', 'editado_por',
+                    'creado_en', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == registroId
+          && cadena(d.canal_id, 1, 128)
+          && cadena(d.operativo_id, 1, 128)
+          && cadena(d.hora_original, 8, 8)
+          && d.hora_original.matches('^[0-2][0-9]:[0-5][0-9]:[0-5][0-9]$')
+          && cadena(d.origen, 1, 80)
+          && d.destinos is list
+          && d.destinos.size() >= 1
+          && d.destinos.size() <= 30
+          && cadena(d.actividades, 1, 1000)
+          && cadena(d.registrado_por, 1, 200)
+          && cadena(d.registrado_por_uid, 1, 128)
+          && d.fue_editado is bool
+          && cadenaONull(d.actividad_original_respaldo, 1, 1000)
+          && (d.editado_en == null || d.editado_en is timestamp)
+          && cadenaONull(d.editado_por, 1, 200)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp;
+    }
+
+    // -------------------------------------------------------------
+    // Validador de dominio: catalogo_claves (create Y update)
+    // -------------------------------------------------------------
+    function esClaveCatalogoValida(d, claveId) {
+      let campos = ['id', 'tabla', 'codigo', 'significado', 'categoria',
+                    'es_basico', 'orden'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == claveId
+          && d.tabla in ['codigos_1_100', 'claves_personales',
+                         'alfabeto_fonetico', 'codigo_q', 'morse_banderolas']
+          && cadena(d.codigo, 1, 30)
+          && cadena(d.significado, 1, 250)
+          && cadena(d.categoria, 0, 80)
+          && d.es_basico is bool
+          && d.orden is int
+          && d.orden >= 0;
+    }
+
+    // -------------------------------------------------------------
+    // Validadores de dominio RFC-02: Radio v2 y colecciones tesla_*
+    // -------------------------------------------------------------
+    function esCanalRadioV2Valido(d, canalId) {
+      let campos = ['id', 'operativo_id', 'nombre_canal', 'frecuencia_etiqueta',
+                    'unidades_participantes', 'creado_por', 'creado_por_uid',
+                    'creado_en', 'actualizado_en', 'evento_id', 'app_origen'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == canalId
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadena(d.nombre_canal, 1, 80)
+          && cadena(d.frecuencia_etiqueta, 0, 40)
+          && d.unidades_participantes is list
+          && d.unidades_participantes.size() <= 50
+          && cadena(d.creado_por, 1, 200)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp
+          && cadena(d.evento_id, 1, 128)
+          && d.app_origen == 'STBUPC';
+    }
+
+    function esRegistroBitacoraRadioV2Valido(d, registroId) {
+      let campos = ['id', 'canal_id', 'operativo_id', 'hora_original', 'origen',
+                    'destinos', 'actividades', 'registrado_por',
+                    'registrado_por_uid', 'fue_editado',
+                    'actividad_original_respaldo', 'editado_en', 'editado_por',
+                    'creado_en', 'actualizado_en', 'evento_id', 'turno_id',
+                    'operador_clave', 'claves_detectadas',
+                    'requiere_seguimiento', 'atendido_en', 'atendido_por',
+                    'atendido_por_uid', 'triage_pendiente', 'triage_id',
+                    'editado_por_uid', 'motivo_edicion', 'extras',
+                    'version_esquema', 'app_origen'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == registroId
+          && cadena(d.canal_id, 1, 128)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadena(d.hora_original, 8, 8)
+          && d.hora_original.matches('^[0-2][0-9]:[0-5][0-9]:[0-5][0-9]$')
+          && cadena(d.origen, 1, 80)
+          && d.destinos is list
+          && d.destinos.size() >= 1
+          && d.destinos.size() <= 30
+          && cadena(d.actividades, 1, 1000)
+          && cadena(d.registrado_por, 1, 200)
+          && cadena(d.registrado_por_uid, 1, 128)
+          && d.fue_editado is bool
+          && cadenaONull(d.actividad_original_respaldo, 1, 1000)
+          && (d.editado_en == null || d.editado_en is timestamp)
+          && cadenaONull(d.editado_por, 1, 200)
+          && d.creado_en is timestamp
+          && d.actualizado_en is timestamp
+          && cadena(d.evento_id, 1, 128)
+          && cadena(d.turno_id, 1, 128)
+          && cadenaMax(d.operador_clave, 40)
+          && d.claves_detectadas is list
+          && d.claves_detectadas.size() <= 30
+          && d.requiere_seguimiento is bool
+          && (d.atendido_en == null || d.atendido_en is timestamp)
+          && cadenaONull(d.atendido_por, 1, 200)
+          && cadenaONull(d.atendido_por_uid, 1, 128)
+          && d.triage_pendiente is bool
+          && (!d.triage_pendiente || d.requiere_seguimiento == true)
+          && cadenaONull(d.triage_id, 1, 128)
+          && cadenaONull(d.editado_por_uid, 1, 128)
+          && cadenaONull(d.motivo_edicion, 1, 250)
+          && (d.extras == null || (d.extras is map && d.extras.size() <= 20))
+          && d.version_esquema == 2
+          && d.app_origen == 'STBUPC';
+    }
+
+    function puedeActualizarRegistroBitacoraRadioV2(registroId) {
+      let changed = camposCambiados();
+      return eventoCecomAbiertoYCoherente(resource.data.evento_id,
+                                          resource.data.operativo_id)
+          && esRegistroBitacoraRadioV2Valido(request.resource.data, registroId)
+          && request.resource.data.actualizado_en == request.time
+          && (
+            (
+              ((resource.data.registrado_por_uid == request.auth.uid
+                && puedeRadioCecom())
+               || esJefeTesla()
+               || esAdminActivo())
+              && request.resource.data.hora_original == resource.data.hora_original
+              && (resource.data.fue_editado == false
+                  ? request.resource.data.actividad_original_respaldo == resource.data.actividades
+                  : request.resource.data.actividad_original_respaldo == resource.data.actividad_original_respaldo)
+              && changed.hasOnly(['actividades', 'claves_detectadas',
+                                  'fue_editado', 'actividad_original_respaldo',
+                                  'editado_en', 'editado_por',
+                                  'editado_por_uid', 'motivo_edicion',
+                                  'actualizado_en'])
+              && request.resource.data.fue_editado == true
+              && request.resource.data.actividad_original_respaldo != null
+              && request.resource.data.editado_en == request.time
+              && cadena(request.resource.data.editado_por, 1, 200)
+              && request.resource.data.editado_por_uid == request.auth.uid
+              && cadena(request.resource.data.motivo_edicion, 3, 250)
+            )
+            || (
+              puedeRadioCecom()
+              && changed.hasOnly(['requiere_seguimiento', 'atendido_en',
+                                  'atendido_por', 'atendido_por_uid',
+                                  'triage_pendiente', 'actualizado_en'])
+              && (
+                (request.resource.data.atendido_en == null
+                 && request.resource.data.atendido_por == null
+                 && request.resource.data.atendido_por_uid == null
+                 && resource.data.atendido_en == null)
+                || (resource.data.atendido_en == null
+                    && request.resource.data.atendido_en == request.time
+                    && cadena(request.resource.data.atendido_por, 1, 200)
+                    && request.resource.data.atendido_por_uid == request.auth.uid)
+              )
+            )
+          );
+    }
+
+    function esEventoCecomValido(d, eventoId) {
+      let campos = ['id', 'tipo', 'titulo', 'operativo_id', 'operativo_nombre',
+                    'estado', 'turno_activo_id', 'respaldo_confirmado',
+                    'abierto_por_uid', 'abierto_por_nombre', 'abierto_en',
+                    'cerrado_por_uid', 'cerrado_por_nombre', 'cerrado_en',
+                    'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == eventoId
+          && d.tipo in ['Guardia', 'Operativo']
+          && cadena(d.titulo, 1, 140)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadenaONull(d.operativo_nombre, 1, 120)
+          && d.estado in ['Abierta', 'Cerrada']
+          && cadenaONull(d.turno_activo_id, 1, 128)
+          && d.respaldo_confirmado is bool
+          && cadena(d.abierto_por_uid, 1, 128)
+          && cadena(d.abierto_por_nombre, 1, 200)
+          && d.abierto_en is timestamp
+          && cadenaONull(d.cerrado_por_uid, 1, 128)
+          && cadenaONull(d.cerrado_por_nombre, 1, 200)
+          && (d.cerrado_en == null || d.cerrado_en is timestamp)
+          && d.actualizado_en is timestamp;
+    }
+
+    function turnoNuevoCoherenteEnEvento(eventoId, nuevoTurnoId, turnoPrevioId) {
+      let tPath = /databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)/turnos/$(nuevoTurnoId);
+      return !exists(tPath)
+          && existsAfter(tPath)
+          && getAfter(tPath).data.estado == 'Activo'
+          && getAfter(tPath).data.relevo_de == turnoPrevioId;
+    }
+
+    function operadoresRadioListaValida(uids) {
+      return uids is list
+          && (
+            (uids.size() == 1
+             && esOperadorRadioValido(uids[0]))
+            || (uids.size() == 2
+                && uids[0] != uids[1]
+                && esOperadorRadioValido(uids[0])
+                && esOperadorRadioValido(uids[1]))
+            || (uids.size() == 3
+                && uids[0] != uids[1]
+                && uids[0] != uids[2]
+                && uids[1] != uids[2]
+                && esOperadorRadioValido(uids[0])
+                && esOperadorRadioValido(uids[1])
+                && esOperadorRadioValido(uids[2]))
+          );
+    }
+
+    function esClaveOperadorTurnoValida(v) {
+      return v == null || cadenaMax(v, 40);
+    }
+
+    function clavesOperadoresValidas(claves) {
+      return claves is list
+          && (
+            (claves.size() == 1 && esClaveOperadorTurnoValida(claves[0]))
+            || (claves.size() == 2
+                && esClaveOperadorTurnoValida(claves[0])
+                && esClaveOperadorTurnoValida(claves[1]))
+            || (claves.size() == 3
+                && esClaveOperadorTurnoValida(claves[0])
+                && esClaveOperadorTurnoValida(claves[1])
+                && esClaveOperadorTurnoValida(claves[2]))
+          );
+    }
+
+    function esEntregaTurnoValida(ent) {
+      let campos = ['pendientes', 'notas', 'entregado_por_uid',
+                    'entregado_por_nombre', 'entregado_en'];
+      return ent is map
+          && ent.keys().hasAll(campos)
+          && ent.keys().hasOnly(campos)
+          && cadenaMax(ent.pendientes, 500)
+          && cadenaMax(ent.notas, 500)
+          && ent.entregado_por_uid == request.auth.uid
+          && cadena(ent.entregado_por_nombre, 1, 200)
+          && ent.entregado_en == request.time;
+    }
+
+    function esTurnoCecomValido(d, eventoId, turnoId) {
+      let campos = ['id', 'evento_id', 'estado', 'operadores_uids',
+                    'operadores_claves', 'relevo_de', 'entrega',
+                    'abierto_por_uid', 'abierto_en', 'cerrado_por_uid',
+                    'cerrado_en', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == turnoId
+          && d.evento_id == eventoId
+          && d.estado in ['Activo', 'Cerrado']
+          && d.operadores_uids is list
+          && d.operadores_uids.size() >= 1
+          && d.operadores_uids.size() <= 3
+          && d.operadores_claves is list
+          && d.operadores_claves.size() == d.operadores_uids.size()
+          && clavesOperadoresValidas(d.operadores_claves)
+          && cadenaONull(d.relevo_de, 1, 128)
+          && (d.entrega == null || d.entrega is map)
+          && cadena(d.abierto_por_uid, 1, 128)
+          && d.abierto_en is timestamp
+          && cadenaONull(d.cerrado_por_uid, 1, 128)
+          && (d.cerrado_en == null || d.cerrado_en is timestamp)
+          && d.actualizado_en is timestamp;
+    }
+
+    function turnoAltaCoherenteConEvento(eventoId, turnoId, d) {
+      let evPath = /databases/$(database)/documents/tesla_eventos_cecom/$(eventoId);
+      return exists(evPath)
+          && get(evPath).data.estado == 'Abierta'
+          && d.relevo_de == get(evPath).data.turno_activo_id
+          && getAfter(evPath).data.turno_activo_id == turnoId
+          && (d.relevo_de == null
+              ? request.auth.uid in d.operadores_uids
+              : getAfter(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)/turnos/$(d.relevo_de)).data.estado == 'Cerrado');
+    }
+
+    function turnoCierreCoherenteConEvento(eventoId, turnoId) {
+      let evAfter = getAfter(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)).data;
+      return (puedeRadioCecom()
+              && evAfter.estado == 'Abierta'
+              && evAfter.turno_activo_id is string
+              && evAfter.turno_activo_id != turnoId
+              && getAfter(/databases/$(database)/documents/tesla_eventos_cecom/$(eventoId)/turnos/$(evAfter.turno_activo_id)).data.relevo_de == turnoId)
+          || ((esJefeTesla() || esAdminActivo())
+              && evAfter.estado == 'Cerrada'
+              && evAfter.turno_activo_id == null);
+    }
+
+    function esOperadorRadioProyeccionValido(d, uid) {
+      let campos = ['uid', 'nombre_completo', 'clave_radio', 'activo',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.uid == uid
+          && cadena(d.nombre_completo, 1, 200)
+          && cadenaMax(d.clave_radio, 20)
+          && d.activo is bool
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time;
+    }
+
+    function esTeslaConfigAppValido(d) {
+      let campos = ['version_minima', 'mantenimiento', 'mensaje_aviso',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && cadena(d.version_minima, 1, 30)
+          && d.mantenimiento is bool
+          && cadenaMax(d.mensaje_aviso, 300)
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time;
+    }
+
+    // -------------------------------------------------------------
+    // Validadores de dominio RFC-04 (Despliegue, Hitos y Plantillas)
+    // -------------------------------------------------------------
+
+    function esUnidadDespliegueValida(d, eventoId, unidadId) {
+      let campos = ['id', 'evento_id', 'indicativo', 'tipo', 'estado_unidad',
+                    'estado_radio', 'ubicacion_19_texto', 'ubicacion_19_hora_local',
+                    'ubicacion_19_en', 'ubicacion_19_por', 'ubicacion_19_por_uid',
+                    'encargado_nombre', 'radiocomunicadores', 'cantidad_personal',
+                    'maquinaria_unidad_id', 'notas', 'orden', 'extras',
+                    'creado_por_uid', 'creado_en', 'actualizado_por_uid',
+                    'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == unidadId
+          && d.evento_id == eventoId
+          && cadena(d.indicativo, 1, 40)
+          && d.tipo in ['Base', 'Mando', 'Equipo', 'Movil', 'Apoyo']
+          && d.estado_unidad in ['En base', 'En ruta', 'En sitio',
+                                 'Fuera de servicio', 'Retirada']
+          && d.estado_radio in ['OK', 'Intermitente', 'Sin contacto']
+          && cadena(d.ubicacion_19_texto, 0, 160)
+          && (d.ubicacion_19_hora_local == null || horaHHMM(d.ubicacion_19_hora_local))
+          && (d.ubicacion_19_en == null || d.ubicacion_19_en is timestamp)
+          && cadenaONull(d.ubicacion_19_por, 1, 200)
+          && cadenaONull(d.ubicacion_19_por_uid, 1, 128)
+          && cadena(d.encargado_nombre, 0, 120)
+          && d.radiocomunicadores is list
+          && d.radiocomunicadores.size() <= 10
+          && d.cantidad_personal is int
+          && d.cantidad_personal >= 0
+          && d.cantidad_personal <= 200
+          && cadenaONull(d.maquinaria_unidad_id, 1, 128)
+          && cadena(d.notas, 0, 400)
+          && d.orden is int
+          && d.orden >= 0
+          && d.orden <= 500
+          && esExtrasValido(d.extras)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    function esHitoOperativoValido(d, eventoId, hitoId) {
+      let campos = ['id', 'evento_id', 'descripcion', 'hora_programada',
+                    'hora_real', 'hora_real_registrada_en', 'estado',
+                    'unidad_responsable', 'notas', 'orden', 'extras',
+                    'creado_por', 'creado_por_uid', 'creado_en',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == hitoId
+          && d.evento_id == eventoId
+          && cadena(d.descripcion, 1, 200)
+          && horaHHMM(d.hora_programada)
+          && (d.hora_real == null || horaHHMM(d.hora_real))
+          && (d.hora_real_registrada_en == null || d.hora_real_registrada_en is timestamp)
+          && d.estado in ['Pendiente', 'En curso', 'Cumplido', 'Retrasado', 'Cancelado']
+          && cadena(d.unidad_responsable, 0, 40)
+          && cadena(d.notas, 0, 400)
+          && d.orden is int
+          && d.orden >= 0
+          && d.orden <= 500
+          && esExtrasValido(d.extras)
+          && cadena(d.creado_por, 1, 200)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp
+          && (d.estado != 'Cumplido'
+              || (d.hora_real != null && d.hora_real_registrada_en is timestamp));
+    }
+
+    function esPlantillaUnidadesValida(d, plantillaId) {
+      let campos = ['id', 'nombre', 'descripcion', 'unidades_base',
+                    'hitos_base', 'extras', 'creado_por_uid', 'creado_en',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == plantillaId
+          && cadena(d.nombre, 1, 100)
+          && cadena(d.descripcion, 0, 250)
+          && d.unidades_base is list
+          && d.unidades_base.size() >= 1
+          && d.unidades_base.size() <= 40
+          && d.hitos_base is list
+          && d.hitos_base.size() <= 40
+          && esExtrasValido(d.extras)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida un registro operativo de Triage CECOM (RFC-05).
+    function esTriageOperativoValido(d, triageId) {
+      let campos = ['id', 'contexto_tipo', 'evento_id', 'contexto_path',
+                    'operativo_id', 'ayudantia_registra', 'folio',
+                    'radio_registro_id', 'color_start', 'color_start_inicial',
+                    'historial_color', 'lugar_id', 'lugar_texto', 'actividad_rol',
+                    'tipo_lesion_id', 'tipo_lesion_texto', 'unidad_atiende',
+                    'estado_final', 'destino', 'ambulancia', 'hora_registro_local',
+                    'hora_entrega_sample_local', 'hora_entrega_sample_en',
+                    'hora_cierre_atencion_local', 'hora_cierre_atencion_en',
+                    'tiene_datos_privados', 'extras', 'version_esquema',
+                    'creado_por', 'creado_por_uid', 'creado_en',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == triageId
+          && d.contexto_tipo == 'EventoCecom'
+          && cadena(d.evento_id, 1, 128)
+          && d.contexto_path == 'tesla_eventos_cecom/' + d.evento_id
+          && cadenaONull(d.operativo_id, 1, 128)
+          && d.ayudantia_registra in ['Tesla', 'Socorros', 'Logistica', 'Admin']
+          && cadena(d.folio, 3, 24)
+          && cadenaONull(d.radio_registro_id, 1, 128)
+          && esColorStart(d.color_start)
+          && esColorStart(d.color_start_inicial)
+          && d.historial_color is list
+          && d.historial_color.size() >= 1
+          && d.historial_color.size() <= 15
+          && cadenaONull(d.lugar_id, 1, 80)
+          && cadena(d.lugar_texto, 1, 120)
+          && cadena(d.actividad_rol, 0, 80)
+          && cadenaONull(d.tipo_lesion_id, 1, 80)
+          && cadena(d.tipo_lesion_texto, 1, 120)
+          && cadena(d.unidad_atiende, 1, 60)
+          && d.estado_final in ['En atención', 'Alta en sitio', 'Traslado',
+                                'Rechazo de atención', 'Fallecido']
+          && cadena(d.destino, 0, 160)
+          && cadena(d.ambulancia, 0, 60)
+          && horaHHMMSS(d.hora_registro_local)
+          && (d.hora_entrega_sample_local == null || horaHHMMSS(d.hora_entrega_sample_local))
+          && (d.hora_entrega_sample_en == null || d.hora_entrega_sample_en is timestamp)
+          && (d.hora_cierre_atencion_local == null || horaHHMMSS(d.hora_cierre_atencion_local))
+          && (d.hora_cierre_atencion_en == null || d.hora_cierre_atencion_en is timestamp)
+          && d.tiene_datos_privados is bool
+          && esExtrasValido(d.extras)
+          && d.version_esquema == 1
+          && cadena(d.creado_por, 1, 200)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida el expediente privado de un registro de Triage CECOM (RFC-05).
+    function esTriagePrivadoValido(d, triageId) {
+      let campos = ['triage_id', 'evento_id', 'contexto_path', 'es_no_identificado',
+                    'nombre_paciente', 'edad_anios', 'sexo', 'es_menor_edad',
+                    'acompanante_tutor', 'descripcion_lesion', 'signos_vitales',
+                    'sample', 'atencion_brindada', 'aviso_privacidad_version',
+                    'extras', 'creado_por_uid', 'creado_en',
+                    'actualizado_por_uid', 'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.triage_id == triageId
+          && cadena(d.evento_id, 1, 128)
+          && d.contexto_path == 'tesla_eventos_cecom/' + d.evento_id
+          && d.es_no_identificado is bool
+          && cadena(d.nombre_paciente, 0, 160)
+          && (d.edad_anios == null || (d.edad_anios is int && d.edad_anios >= 0 && d.edad_anios <= 120))
+          && d.sexo in ['F', 'M', 'Otro', 'No especificado']
+          && d.es_menor_edad is bool
+          && cadena(d.acompanante_tutor, 0, 160)
+          && cadena(d.descripcion_lesion, 0, 1000)
+          && d.signos_vitales is list
+          && d.signos_vitales.size() <= 20
+          && esSampleValido(d.sample)
+          && cadena(d.atencion_brindada, 0, 1000)
+          && cadena(d.aviso_privacidad_version, 0, 40)
+          && esExtrasValido(d.extras)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida el documento de aviso de privacidad de Triage (RFC-05).
+    function esTriageConfigAvisoValido(d) {
+      let campos = ['id', 'titulo', 'texto_corto', 'texto_completo', 'version',
+                    'responsable_institucional', 'retencion_dias',
+                    'actualizado_en', 'actualizado_por_uid'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == 'aviso_privacidad'
+          && cadena(d.titulo, 1, 120)
+          && cadena(d.texto_corto, 1, 400)
+          && cadena(d.texto_completo, 1, 6000)
+          && cadena(d.version, 1, 40)
+          && cadena(d.responsable_institucional, 1, 200)
+          && d.retencion_dias is int
+          && d.retencion_dias >= 1
+          && d.retencion_dias <= 3650
+          && d.actualizado_en == request.time
+          && d.actualizado_por_uid == request.auth.uid;
+    }
+
+    // Valida el documento de catálogos de Triage (RFC-05).
+    function esTriageConfigCatalogosValido(d) {
+      let campos = ['id', 'tipos_lesion', 'lugares', 'actividades_rol',
+                    'version', 'actualizado_en', 'actualizado_por_uid'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == 'catalogos'
+          && d.tipos_lesion is list
+          && d.tipos_lesion.size() >= 1
+          && d.tipos_lesion.size() <= 60
+          && d.lugares is list
+          && d.lugares.size() <= 80
+          && d.actividades_rol is list
+          && d.actividades_rol.size() <= 40
+          && cadena(d.version, 1, 40)
+          && d.actualizado_en == request.time
+          && d.actualizado_por_uid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------
+    // Validadores de dominio RFC-06 (Inventario TESLA, Préstamos, Fallas y Media N0)
+    // -------------------------------------------------------------
+
+    // Valida un activo del inventario TESLA (33 campos en create; retrocompatible con 32 en update, inline CEL, RFC-06C).
+    function esActivoTeslaValido(d, activoId) {
+      let camposBase = ['id', 'codigo', 'nombre', 'es_caja', 'categoria',
+                        'marca_modelo', 'numero_serie', 'ayudantia_duena', 'estado',
+                        'estado_fisico', 'falla_abierta_id', 'caja_id',
+                        'contenido_esperado', 'prestamo_vigente', 'qr_version',
+                        'ciclos_bateria', 'ultimo_conteo_en', 'foto_media_id',
+                        'notas', 'extras', 'version_esquema', 'creado_por_uid',
+                        'creado_en', 'actualizado_por_uid', 'actualizado_en',
+                        'tipo_control', 'cantidad_total', 'cantidad_disponible',
+                        'modo_consumo', 'nivel_consumible', 'stock_minimo',
+                        'en_estacion_radios'];
+      return d.keys().hasAll(camposBase)
+          && (d.size() == 32 || (d.size() == 33 && 'contenedor_padre_id' in d))
+          && (!('contenedor_padre_id' in d)
+              || d.contenedor_padre_id == null
+              || (d.contenedor_padre_id is string
+                  && d.contenedor_padre_id.size() >= 1
+                  && d.contenedor_padre_id.size() <= 80
+                  && d.contenedor_padre_id != activoId))
+          && d.id == activoId
+          && d.codigo is string && d.codigo.size() >= 3 && d.codigo.size() <= 40
+          && d.nombre is string && d.nombre.size() >= 1 && d.nombre.size() <= 120
+          && d.es_caja is bool
+          && d.tipo_control in ['caja', 'equipo', 'lote', 'consumible']
+          && ((d.tipo_control == 'caja') == (d.es_caja == true))
+          && d.cantidad_total is int
+          && d.cantidad_total >= 1
+          && d.cantidad_total <= 9999
+          && (!(d.tipo_control in ['caja', 'equipo']) || d.cantidad_total == 1)
+          && d.cantidad_disponible is int
+          && d.cantidad_disponible >= 0
+          && d.cantidad_disponible <= d.cantidad_total
+          && (d.tipo_control == 'consumible'
+              ? (d.modo_consumo in ['unidades', 'nivel'])
+              : d.modo_consumo == null)
+          && ((d.tipo_control == 'consumible' && d.modo_consumo == 'nivel')
+              ? (d.nivel_consumible in ['Lleno', 'Medio', 'Poco', 'Agotado'])
+              : d.nivel_consumible == null)
+          && (d.stock_minimo == null
+              || (d.stock_minimo is int
+                  && d.stock_minimo >= 0
+                  && d.stock_minimo <= d.cantidad_total))
+          && d.en_estacion_radios is bool
+          && (!d.en_estacion_radios || (d.tipo_control == 'equipo' && d.categoria == 'Radio'))
+          && d.categoria in ['Radio', 'Bateria', 'Cargador', 'Antena',
+                             'Accesorio', 'Caja', 'Herramienta', 'Otro']
+          && d.marca_modelo is string && d.marca_modelo.size() <= 100
+          && d.numero_serie is string && d.numero_serie.size() <= 80
+          && d.ayudantia_duena in ['Tesla', 'Logistica', 'Socorros', 'BUPC']
+          && d.estado in ['Disponible', 'Prestado', 'En revisión',
+                          'Mantenimiento', 'Baja', 'Extraviado']
+          && d.estado_fisico in ['Optimo', 'Bueno', 'Desgaste', 'Dañado']
+          && (d.falla_abierta_id == null
+              || (d.falla_abierta_id is string
+                  && d.falla_abierta_id.size() >= 1
+                  && d.falla_abierta_id.size() <= 128))
+          && (d.caja_id == null
+              || (d.caja_id is string
+                  && d.caja_id.size() >= 1
+                  && d.caja_id.size() <= 128))
+          && d.contenido_esperado is list
+          && d.contenido_esperado.size() <= 40
+          && esPrestamoVigenteResumenValido(d.prestamo_vigente)
+          && coherenciaEstadoPrestamo(d)
+          && d.qr_version is int
+          && d.qr_version >= 1
+          && d.qr_version <= 999
+          && (d.ciclos_bateria == null
+              || (d.ciclos_bateria is int
+                  && d.ciclos_bateria >= 0
+                  && d.ciclos_bateria <= 5000))
+          && (d.ultimo_conteo_en == null || d.ultimo_conteo_en is timestamp)
+          && (d.foto_media_id == null
+              || (d.foto_media_id is string
+                  && d.foto_media_id.size() >= 1
+                  && d.foto_media_id.size() <= 128))
+          && d.notas is string && d.notas.size() <= 500
+          && d.extras is map && d.extras.keys().size() <= 20
+          && d.version_esquema == 1
+          && d.creado_por_uid is string && d.creado_por_uid.size() >= 1 && d.creado_por_uid.size() <= 128
+          && d.creado_en is timestamp
+          && d.actualizado_por_uid is string && d.actualizado_por_uid.size() >= 1 && d.actualizado_por_uid.size() <= 128
+          && d.actualizado_en is timestamp;
+    }
+
+    // Verifica rol Jefe Tesla Activo o Administrador Activo sobre perfil ya leído.
+    function esJefeOAdminDePerfil(p) {
+      return (p.estatus == 'Activo' && p.rol_sistema == 'Administrador')
+          || (esTeslaActivoDePerfil(p)
+              && p.rol_sistema == 'Encargado'
+              && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno'));
+    }
+
+    // Alta optimizada de tesla_activos/{activoId} (1 lectura de perfil, 33 campos exactos, RFC-06C).
+    function puedeCrearActivoTesla(d, activoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esJefeOAdminDePerfil(get(uPath).data)
+          && 'contenedor_padre_id' in d
+          && d.estado in ['Disponible', 'Mantenimiento']
+          && d.prestamo_vigente == null
+          && d.falla_abierta_id == null
+          && d.qr_version == 1
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.creado_en == request.time
+          && d.actualizado_en == request.time
+          && esActivoTeslaValido(d, activoId);
+    }
+
+    // Valida los campos comunes de un préstamo TESLA (compartidos entre create y update, inline CEL, RFC-06C).
+    function esPrestamoTeslaBaseValido(d, prestamoId) {
+      return d.id == prestamoId
+          && d.activo_id is string && d.activo_id.size() >= 1 && d.activo_id.size() <= 128
+          && d.activo_codigo is string && d.activo_codigo.size() >= 3 && d.activo_codigo.size() <= 40
+          && d.activo_nombre is string && d.activo_nombre.size() >= 1 && d.activo_nombre.size() <= 120
+          && d.es_caja is bool
+          && d.tipo_prestamo in ['mostrador', 'radio']
+          && d.cantidad_prestada is int
+          && d.cantidad_prestada >= 1
+          && d.cantidad_prestada <= 9999
+          && (d.tipo_prestamo != 'radio' || d.cantidad_prestada == 1)
+          && d.accesorios_extra is list
+          && d.accesorios_extra.size() <= 10
+          && d.contexto_uso in ['Operativo', 'Guardia', 'Practica',
+                                'Mantenimiento', 'Externo']
+          && (d.evento_id == null || (d.evento_id is string && d.evento_id.size() >= 1 && d.evento_id.size() <= 128))
+          && (d.operativo_id == null || (d.operativo_id is string && d.operativo_id.size() >= 1 && d.operativo_id.size() <= 128))
+          && d.responsable_nombre is string && d.responsable_nombre.size() >= 1 && d.responsable_nombre.size() <= 160
+          && d.responsable_info is string && d.responsable_info.size() <= 200
+          && ((d.responsable_tipo == 'BUPC'
+               && (d.responsable_uid == null || (d.responsable_uid is string && d.responsable_uid.size() >= 1 && d.responsable_uid.size() <= 128)))
+              || (d.responsable_tipo == 'Externo'
+                  && d.responsable_uid == null
+                  && d.responsable_info.size() >= 3))
+          && d.avala_nombre is string && d.avala_nombre.size() >= 1 && d.avala_nombre.size() <= 160
+          && d.hora_salida_local is string && d.hora_salida_local.size() >= 10 && d.hora_salida_local.size() <= 20
+          && (d.fecha_vencimiento_local == null || (d.fecha_vencimiento_local is string && d.fecha_vencimiento_local.size() >= 10 && d.fecha_vencimiento_local.size() <= 20))
+          && d.motivo is string && d.motivo.size() <= 300
+          && d.regreso_observaciones is string && d.regreso_observaciones.size() <= 500
+          && (d.regreso_media_id == null || (d.regreso_media_id is string && d.regreso_media_id.size() >= 1 && d.regreso_media_id.size() <= 128))
+          && d.extras is map && d.extras.keys().size() <= 20;
+    }
+
+    // Validador ligero de campos mutables para update de tesla_prestamos (inline CEL, RFC-06C).
+    function esPrestamoUpdateValido(d) {
+      return (d.size() == 37 || (d.size() == 38 && 'checklist_salida' in d))
+          && d.estado in ['Activo', 'Devuelto', 'Devuelto con incidencia',
+                          'Anulado', 'Extraviado']
+          && d.responsable_nombre is string
+          && d.responsable_nombre.size() >= 1
+          && d.responsable_nombre.size() <= 160
+          && d.responsable_info is string
+          && d.responsable_info.size() <= 200
+          && ((d.responsable_tipo == 'BUPC'
+               && (d.responsable_uid == null
+                   || (d.responsable_uid is string
+                       && d.responsable_uid.size() >= 1
+                       && d.responsable_uid.size() <= 128)))
+              || (d.responsable_tipo == 'Externo'
+                  && d.responsable_uid == null
+                  && d.responsable_info.size() >= 3))
+          && (d.fecha_regreso == null || d.fecha_regreso is timestamp)
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() <= 40
+          && d.cierre_sin_checklist is bool
+          && d.regreso_observaciones is string
+          && d.regreso_observaciones.size() <= 500
+          && (d.regreso_media_id == null
+              || (d.regreso_media_id is string
+                  && d.regreso_media_id.size() >= 1
+                  && d.regreso_media_id.size() <= 128))
+          && (d.recibido_por_uid == null
+              || (d.recibido_por_uid is string
+                  && d.recibido_por_uid.size() >= 1
+                  && d.recibido_por_uid.size() <= 128))
+          && (d.recibido_por_nombre == null
+              || (d.recibido_por_nombre is string
+                  && d.recibido_por_nombre.size() >= 1
+                  && d.recibido_por_nombre.size() <= 160))
+          && d.cantidad_devuelta is int
+          && d.cantidad_devuelta >= 0
+          && d.cantidad_devuelta <= d.cantidad_prestada
+          && d.cantidad_danada is int
+          && d.cantidad_danada >= 0
+          && (d.cantidad_devuelta + d.cantidad_danada) <= d.cantidad_prestada
+          && d.extras is map
+          && d.extras.keys().size() <= 20;
+    }
+
+    // Verifica rol Tesla Activo o Administrador Activo sobre perfil ya leído.
+    function esTeslaOAdminDePerfil(p) {
+      return esTeslaActivoDePerfil(p)
+          || (p.estatus == 'Activo' && p.rol_sistema == 'Administrador');
+    }
+
+    function equipoTurnoDataVinculado(eqAfter, prestamoId, d) {
+      return eqAfter.prestamo_tesla_id == prestamoId
+          && eqAfter.asistencia_id == d.asistencia_id
+          && eqAfter.operativo_id == d.operativo_id
+          && eqAfter.activo_tesla_id == d.activo_id
+          && eqAfter.usuario_uid == d.responsable_uid;
+    }
+
+    // Verifica coherencia post-batch del equipo_turno vinculado a un préstamo TESLA (1 sola llamada getAfter).
+    function equipoTurnoAfterVinculado(d, prestamoId) {
+      let eqPath = /databases/$(database)/documents/equipos_turno/$(d.equipo_turno_id);
+      return existsAfter(eqPath)
+          && equipoTurnoDataVinculado(getAfter(eqPath).data, prestamoId, d);
+    }
+
+    // Alta atómica optimizada de tesla_prestamos/{prestamoId} (1 lectura de perfil, 38 campos, RFC-06C).
+    function puedeCrearPrestamo(d, prestamoId) {
+      let camposCreate38 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                            'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                            'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                            'responsable_uid', 'responsable_nombre', 'responsable_info',
+                            'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                            'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                            'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                            'regreso_observaciones', 'regreso_media_id',
+                            'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                            'creado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                            'checklist_salida', 'tipo_prestamo', 'cantidad_prestada',
+                            'cantidad_devuelta', 'cantidad_danada', 'accesorios_extra'];
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && d.size() == 38
+          && d.keys().hasAll(camposCreate38)
+          && d.estado == 'Activo'
+          && d.cantidad_devuelta == 0
+          && d.cantidad_danada == 0
+          && d.fecha_regreso == null
+          && d.cierre_sin_checklist == false
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() == 0
+          && d.recibido_por_uid == null
+          && d.recibido_por_nombre == null
+          && d.asistencia_id == null
+          && d.equipo_turno_id == null
+          && d.avala_uid == request.auth.uid
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.fecha_salida == request.time
+          && d.actualizado_en == request.time
+          && esChecklistSalidaValido(d.checklist_salida)
+          && esPrestamoTeslaBaseValido(d, prestamoId)
+          && activoAfterConPrestamo(d.activo_id, prestamoId, d.cantidad_prestada);
+    }
+
+    // Alta atómica de tesla_prestamos/{prestamoId} vinculado a Candado Duro (RFC-06B).
+    function puedeCrearPrestamoConCandado(d, prestamoId) {
+      let camposCreate38 = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                            'es_caja', 'contexto_uso', 'evento_id', 'operativo_id',
+                            'asistencia_id', 'equipo_turno_id', 'responsable_tipo',
+                            'responsable_uid', 'responsable_nombre', 'responsable_info',
+                            'avala_uid', 'avala_nombre', 'estado', 'hora_salida_local',
+                            'fecha_salida', 'fecha_vencimiento_local', 'fecha_regreso',
+                            'motivo', 'checklist_regreso', 'cierre_sin_checklist',
+                            'regreso_observaciones', 'regreso_media_id',
+                            'recibido_por_uid', 'recibido_por_nombre', 'extras',
+                            'creado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                            'checklist_salida', 'tipo_prestamo', 'cantidad_prestada',
+                            'cantidad_devuelta', 'cantidad_danada', 'accesorios_extra'];
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && d.size() == 38
+          && d.keys().hasAll(camposCreate38)
+          && d.estado == 'Activo'
+          && d.cantidad_devuelta == 0
+          && d.cantidad_danada == 0
+          && d.fecha_regreso == null
+          && d.cierre_sin_checklist == false
+          && d.checklist_regreso is list
+          && d.checklist_regreso.size() == 0
+          && d.recibido_por_uid == null
+          && d.recibido_por_nombre == null
+          && d.responsable_tipo == 'BUPC'
+          && d.asistencia_id is string && d.asistencia_id.size() >= 1 && d.asistencia_id.size() <= 128
+          && d.equipo_turno_id is string && d.equipo_turno_id.size() >= 1 && d.equipo_turno_id.size() <= 128
+          && d.operativo_id is string
+          && equipoTurnoAfterVinculado(d, prestamoId)
+          && d.avala_uid == request.auth.uid
+          && d.creado_por_uid == request.auth.uid
+          && d.actualizado_por_uid == request.auth.uid
+          && d.fecha_salida == request.time
+          && d.actualizado_en == request.time
+          && esChecklistSalidaValido(d.checklist_salida)
+          && esPrestamoTeslaBaseValido(d, prestamoId)
+          && activoAfterConPrestamo(d.activo_id, prestamoId, d.cantidad_prestada);
+    }
+
+    // Valida un operativo de equipo TESLA (23 campos exactos; create Y update, RFC-06C).
+    function esOperativoEquipoValido(d, operativoId) {
+      let campos23 = ['id', 'nombre_operativo', 'descripcion', 'operativo_cecom_id',
+                      'estado', 'fecha_programada', 'fecha_salida',
+                      'fecha_regreso_rapido', 'fecha_cierre', 'responsable_uid',
+                      'responsable_nombre', 'items_planeados', 'items_despachados',
+                      'consumibles_usados', 'incidencias_regreso', 'notas_cierre',
+                      'creado_por_uid', 'creado_en', 'despachado_por_uid',
+                      'revisado_por_uid', 'actualizado_por_uid', 'actualizado_en',
+                      'version_esquema'];
+      return d.size() == 23
+          && d.keys().hasAll(campos23)
+          && d.id == operativoId
+          && cadena(d.nombre_operativo, 3, 120)
+          && cadenaMax(d.descripcion, 300)
+          && cadenaONull(d.operativo_cecom_id, 1, 80)
+          && d.estado in ['Planeado', 'En_curso', 'Pendiente_revision',
+                          'Cerrado', 'Cancelado']
+          && d.fecha_programada is timestamp
+          && (d.fecha_salida == null || d.fecha_salida is timestamp)
+          && (d.fecha_regreso_rapido == null || d.fecha_regreso_rapido is timestamp)
+          && (d.fecha_cierre == null || d.fecha_cierre is timestamp)
+          && cadenaONull(d.responsable_uid, 1, 80)
+          && cadena(d.responsable_nombre, 2, 120)
+          && d.items_planeados is list
+          && d.items_planeados.size() <= 80
+          && d.items_despachados is list
+          && d.items_despachados.size() <= 80
+          && d.consumibles_usados is list
+          && d.consumibles_usados.size() <= 60
+          && d.incidencias_regreso is list
+          && d.incidencias_regreso.size() <= 60
+          && cadenaMax(d.notas_cierre, 500)
+          && cadena(d.creado_por_uid, 1, 128)
+          && d.creado_en is timestamp
+          && cadenaONull(d.despachado_por_uid, 1, 80)
+          && cadenaONull(d.revisado_por_uid, 1, 80)
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp
+          && d.version_esquema == 1;
+    }
+
+    // Alta optimizada de tesla_operativos_equipo/{operativoId} (1 lectura de perfil, RFC-06C).
+    function puedeCrearOperativoEquipo(d, operativoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && exists(uPath)
+          && esTeslaOAdminDePerfil(get(uPath).data)
+          && esOperativoEquipoValido(d, operativoId)
+          && d.creado_por_uid == request.auth.uid
+          && d.creado_en == request.time
+          && d.actualizado_por_uid == request.auth.uid
+          && d.actualizado_en == request.time
+          && ((d.estado == 'Planeado'
+               && d.fecha_salida == null
+               && d.fecha_regreso_rapido == null
+               && d.fecha_cierre == null
+               && d.despachado_por_uid == null
+               && d.revisado_por_uid == null)
+              || (d.estado == 'En_curso'
+                  && d.fecha_salida == request.time
+                  && d.despachado_por_uid == request.auth.uid
+                  && d.fecha_regreso_rapido == null
+                  && d.fecha_cierre == null
+                  && d.revisado_por_uid == null
+                  && d.items_despachados.size() >= 1));
+    }
+
+    // Valida un movimiento inmutable del kardex de activos (13 campos exactos; solo create, RFC-06C).
+    function esMovimientoActivoValido(d, movimientoId) {
+      let campos = ['id', 'activo_id', 'activo_codigo', 'tipo', 'prestamo_id',
+                    'falla_id', 'operativo_id', 'evento_id', 'detalle',
+                    'actor_uid', 'actor_nombre', 'extras', 'creado_en'];
+      return d.size() == 13
+          && d.keys().hasAll(campos)
+          && d.id == movimientoId
+          && cadena(d.activo_id, 1, 128)
+          && cadena(d.activo_codigo, 3, 40)
+          && d.tipo in ['Alta', 'Salida', 'Regreso', 'Transferencia', 'Falla',
+                        'Reparacion', 'Mantenimiento', 'Conteo',
+                        'ReimpresionQR', 'Baja', 'Extravio', 'Ajuste',
+                        'Reubicacion', 'Devolucion_parcial', 'Consumo',
+                        'Salida_operativo', 'Regreso_operativo']
+          && cadenaONull(d.prestamo_id, 1, 128)
+          && cadenaONull(d.falla_id, 1, 128)
+          && cadenaONull(d.operativo_id, 1, 128)
+          && cadenaONull(d.evento_id, 1, 128)
+          && cadena(d.detalle, 1, 400)
+          && cadena(d.actor_uid, 1, 128)
+          && cadena(d.actor_nombre, 1, 160)
+          && esExtrasValido(d.extras)
+          && d.creado_en is timestamp;
+    }
+
+    // Evaluación de rol sobre perfil ya leído para alta de tesla_movimientos_activo (RFC-06C).
+    function puedeCrearMovimientoActivoConPerfil(p, d) {
+      let esAdmin = p.estatus == 'Activo' && p.rol_sistema == 'Administrador';
+      let esTesla = esTeslaActivoDePerfil(p);
+      let esJefe = esTesla && p.rol_sistema == 'Encargado'
+                   && ('etapa' in p || p.get('grupo_operativo', 'Ninguno') == 'Ninguno');
+      return (esJefe || esAdmin)
+          || (esTesla
+              && d.tipo in ['Salida', 'Regreso', 'Transferencia', 'Falla',
+                            'Devolucion_parcial', 'Consumo',
+                            'Salida_operativo', 'Regreso_operativo']);
+    }
+
+    // Alta optimizada de tesla_movimientos_activo/{movimientoId} (1 lectura de perfil, RFC-06C).
+    function puedeCrearMovimientoActivo(d, movimientoId) {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
+      return isSignedIn()
+          && d.actor_uid == request.auth.uid
+          && d.creado_en == request.time
+          && esMovimientoActivoValido(d, movimientoId)
+          && exists(uPath)
+          && puedeCrearMovimientoActivoConPerfil(get(uPath).data, d);
+    }
+
+    // Valida una falla de activo TESLA (19 campos exactos; create Y update).
+    function esFallaActivoValida(d, fallaId) {
+      let campos = ['id', 'activo_id', 'activo_codigo', 'activo_nombre',
+                    'prestamo_origen_id', 'severidad', 'estado', 'descripcion',
+                    'media_id', 'diagnostico', 'resolucion', 'reportado_por_uid',
+                    'reportado_por_nombre', 'reportado_en', 'resuelto_por_uid',
+                    'resuelto_en', 'extras', 'actualizado_por_uid',
+                    'actualizado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == fallaId
+          && cadena(d.activo_id, 1, 128)
+          && cadena(d.activo_codigo, 3, 40)
+          && cadena(d.activo_nombre, 1, 120)
+          && cadenaONull(d.prestamo_origen_id, 1, 128)
+          && d.severidad in ['Leve', 'Media', 'Critica']
+          && d.estado in ['Abierta', 'En diagnostico', 'En reparacion',
+                          'Resuelta', 'Irreparable']
+          && cadena(d.descripcion, 3, 600)
+          && cadenaONull(d.media_id, 1, 128)
+          && cadena(d.diagnostico, 0, 600)
+          && cadena(d.resolucion, 0, 600)
+          && cadena(d.reportado_por_uid, 1, 128)
+          && cadena(d.reportado_por_nombre, 1, 160)
+          && d.reportado_en is timestamp
+          && cadenaONull(d.resuelto_por_uid, 1, 128)
+          && (d.resuelto_en == null || d.resuelto_en is timestamp)
+          && esExtrasValido(d.extras)
+          && cadena(d.actualizado_por_uid, 1, 128)
+          && d.actualizado_en is timestamp;
+    }
+
+    // Valida un documento de media WebP N0 (8 campos exactos; solo create).
+    function esMediaTeslaValida(d, mediaId) {
+      let campos = ['id', 'entidad_tipo', 'entidad_id', 'mime_type',
+                    'data_base64', 'bytes_originales', 'creado_por_uid',
+                    'creado_en'];
+      return d.keys().hasAll(campos)
+          && d.keys().hasOnly(campos)
+          && d.id == mediaId
+          && d.entidad_tipo in ['activo', 'falla', 'regreso', 'maquinaria']
+          && cadena(d.entidad_id, 1, 128)
+          && d.mime_type == 'image/webp'
+          && d.data_base64 is string
+          && d.data_base64.size() >= 1
+          && d.data_base64.size() <= 716800
+          && d.data_base64.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$')
+          && d.bytes_originales is int
+          && d.bytes_originales >= 1
+          && d.bytes_originales <= 20000000
+          && d.creado_por_uid == request.auth.uid
+          && d.creado_en == request.time;
+    }
+
+  // --- RFC-07 v1.1: Maquinaria y Vehículos ---
+  function mR(){return esTeslaActivo()||esAdminActivo();}
+  function mJA(p){return esJefeOAdminDePerfil(p);}
+  function mU(){return /databases/$(database)/documents/usuarios/$(request.auth.uid);}
+  function mUnP(id){return /databases/$(database)/documents/maquinaria_unidades/$(id);}
+  function mUsP(id){return /databases/$(database)/documents/maquinaria_usos/$(id);}
+  function mId(v){return v is string&&v.size()>=1&&v.size()<=128;}
+  function mIN(v){return v==null||(v is string&&v.size()>=1&&v.size()<=128);}
+  function mSN(v,a,b){return v==null||(v is string&&v.size()>=a&&v.size()<=b);}
+  function mG0(v){return v==null||(v is number&&v>=0);}
+  function mP0(v){return v==null||(v is number&&v>0);}
+  function mCb(v){return v==null||(v is int&&v>=0&&v<=8);}
+  function mAc(v){return v==null||v in ['Bajo','Medio','Alto'];}
+  function mUA(u){let c=['uso_id','responsable_uid','responsable_nombre','inicio_local','horometro_entrada','km_entrada'];return u==null||(u is map&&u.size()==6&&u.keys().hasAll(c)&&mId(u.uso_id)&&mId(u.responsable_uid)&&cadena(u.responsable_nombre,1,160)&&cadena(u.inicio_local,10,20)&&mG0(u.horometro_entrada)&&mG0(u.km_entrada));}
+  function mBI(i){return i is map&&i.size()==3&&i.keys().hasAll(['id','etiqueta','critico'])&&cadena(i.id,1,64)&&cadena(i.etiqueta,1,120)&&i.critico is bool;}
+  function mCB(l){return l is list&&l.size()<=25&&(l.size()<1||mBI(l[0]))&&(l.size()<2||mBI(l[l.size()-1]));}
+  function mPI(i){return i is map&&i.size()==3&&i.keys().hasAll(['etiqueta','estado','nota'])&&cadena(i.etiqueta,1,120)&&i.estado in ['OK','Observacion','Falla']&&(i.nota==null||cadenaMax(i.nota,200));}
+  function mCP(l){return l is list&&l.size()<=25&&(l.size()<1||mPI(l[0]))&&(l.size()<2||mPI(l[l.size()-1]));}
+  function mFo(l){return l is list&&l.size()<=6&&(l.size()<1||mId(l[0]))&&(l.size()<2||mId(l[l.size()-1]));}
+  function mUM(d){return d.estado in ['Operativa','En_uso','Mantenimiento','Fuera_de_servicio','Baja']&&mUA(d.uso_activo)&&((d.estado=='En_uso')==(d.uso_activo!=null))&&mIN(d.ultimo_uso_id)&&mCb(d.combustible_actual)&&(d.fuente_energia!='Electrica'||d.combustible_actual==null)&&(d.usa_aceite?mAc(d.aceite_actual):d.aceite_actual==null)&&mG0(d.horometro_actual)&&mG0(d.km_actual)&&(d.ultimo_encendido_en==null||d.ultimo_encendido_en is timestamp);}
+  function mUnOk(d,id){let c=['id','codigo_corto','nombre','tipo','fuente_energia','placas_o_serie','ayudantia_responsable','activo_inventario_id','estado','uso_activo','ultimo_uso_id','combustible_actual','usa_aceite','aceite_actual','usa_horometro','horometro_actual','umbral_mant_horas','ultimo_mant_horas','usa_odometro','km_actual','umbral_mant_km','ultimo_mant_km','umbral_encendido_dias','ultimo_encendido_en','checklist_base','notas','extras','creado_por_uid','creado_en','actualizado_por_uid','actualizado_en'];return d.size()==31&&d.keys().hasAll(c)&&d.id==id&&mId(id)&&cadena(d.codigo_corto,2,24)&&cadena(d.nombre,1,100)&&d.tipo in ['Vehiculo','Planta_luz','Motobomba','Motosierra','Fumigadora','Torre_iluminacion','Herramienta_potencia','Otro']&&d.fuente_energia in ['Gasolina','Diesel','Mezcla_2T','Bateria','Electrica']&&cadenaMax(d.placas_o_serie,60)&&d.ayudantia_responsable in ['Tesla','Logistica','Socorros','BUPC']&&mIN(d.activo_inventario_id)&&d.usa_aceite is bool&&d.usa_horometro is bool&&mP0(d.umbral_mant_horas)&&mG0(d.ultimo_mant_horas)&&d.usa_odometro is bool&&mP0(d.umbral_mant_km)&&mG0(d.ultimo_mant_km)&&(d.umbral_encendido_dias==null||(d.umbral_encendido_dias is int&&d.umbral_encendido_dias>=1&&d.umbral_encendido_dias<=365))&&mUM(d)&&mCB(d.checklist_base)&&cadenaMax(d.notas,400)&&esExtrasValido(d.extras)&&mId(d.creado_por_uid)&&d.creado_en is timestamp;}
+  function mAD(u,unId){return u.estado=='En_uso'&&(unId==''||u.unidad_id==unId);}
+  function mAA(id,unId){let p=mUsP(id);return existsAfter(p)&&mAD(getAfter(p).data,unId);}
+  function mFD(u,unId,d,ah){return u.estado=='Finalizado'&&u.unidad_id==unId&&(!ah||u.actualizado_en==request.time)&&(!u.falla_critica||d.estado=='Fuera_de_servicio')&&(d.ultimo_encendido_en==resource.data.ultimo_encendido_en||(d.ultimo_encendido_en==request.time&&(u.duracion_minutos==null||u.duracion_minutos>0)));}
+  function mAF(id,unId,d,ah){let p=mUsP(id);return existsAfter(p)&&mFD(getAfter(p).data,unId,d,ah);}
+  function mUnCr(d,id){let u=mU();let uid=request.auth.uid;let t=request.time;return isSignedIn()&&d.creado_por_uid==uid&&d.actualizado_por_uid==uid&&d.creado_en==t&&d.actualizado_en==t&&d.estado in ['Operativa','Mantenimiento']&&d.uso_activo==null&&d.ultimo_uso_id==null&&d.ultimo_encendido_en==null&&mUnOk(d,id)&&exists(u)&&mJA(get(u).data);}
+  function mUnUpP(p,d,id,ch){let r=resource.data;let uid=request.auth.uid;let op=r.estado=='Operativa'&&r.uso_activo==null;return (mJA(p)&&mUnOk(d,id)&&(d.estado!='En_uso'||mAA(d.uso_activo.uso_id,'')))||(esTeslaActivoDePerfil(p)&&d.size()==31&&d.id==id&&mUM(d)&&((op&&d.estado=='En_uso'&&d.uso_activo.responsable_uid==uid&&ch.hasOnly(['estado','uso_activo','combustible_actual','aceite_actual','actualizado_por_uid','actualizado_en'])&&mAA(d.uso_activo.uso_id,id))||(d.estado in ['Operativa','Fuera_de_servicio']&&ch.hasOnly(['estado','uso_activo','ultimo_uso_id','horometro_actual','km_actual','combustible_actual','aceite_actual','ultimo_encendido_en','actualizado_por_uid','actualizado_en'])&&((r.estado=='En_uso'&&r.uso_activo!=null&&r.uso_activo.responsable_uid==uid&&d.ultimo_uso_id==r.uso_activo.uso_id&&mAF(d.ultimo_uso_id,id,d,false))||(op&&d.ultimo_uso_id is string&&d.ultimo_uso_id!=r.ultimo_uso_id&&mAF(d.ultimo_uso_id,id,d,true))))||(r.estado=='Operativa'&&d.estado=='Fuera_de_servicio'&&ch.hasOnly(['estado','actualizado_por_uid','actualizado_en']))));}
+  function mUnUp(d,id){let ch=camposCambiados();let u=mU();return isSignedIn()&&!ch.hasAny(['id','creado_por_uid','creado_en'])&&d.actualizado_por_uid==request.auth.uid&&d.actualizado_en==request.time&&exists(u)&&mUnUpP(get(u).data,d,id,ch);}
+  function mSM(d){return mSN(d.fin_local,10,20)&&(d.duracion_minutos==null||(d.duracion_minutos is int&&d.duracion_minutos>=0&&d.duracion_minutos<=14400))&&mG0(d.horometro_salida)&&mG0(d.km_salida)&&mCb(d.combustible_salida)&&mG0(d.carga_combustible_litros)&&mAc(d.aceite_salida)&&cadenaMax(d.observaciones,500)&&d.falla_reportada is bool&&d.falla_critica is bool&&mIN(d.mantenimiento_generado_id)&&esExtrasValido(d.extras);}
+  function mUsOk(d,id){let c=['id','unidad_id','unidad_nombre','operativo_id','operativo_nombre','lugar_uso','funcion','responsable_uid','responsable_nombre','estado','proposito','inicio_local','inicio_en','fin_local','fin_en','duracion_minutos','horometro_entrada','horometro_salida','km_entrada','km_salida','combustible_entrada','combustible_salida','carga_combustible_litros','aceite_entrada','aceite_salida','checklist_previo','observaciones','falla_reportada','falla_critica','mantenimiento_generado_id','extras','creado_por_uid','actualizado_por_uid','actualizado_en'];return d.size()==34&&d.keys().hasAll(c)&&d.id==id&&mId(id)&&mId(d.unidad_id)&&cadena(d.unidad_nombre,1,100)&&mIN(d.operativo_id)&&mSN(d.operativo_nombre,1,160)&&cadenaMax(d.lugar_uso,120)&&d.funcion in ['Operativo','Practica','Mantenimiento','Traslado','Limpieza']&&mId(d.responsable_uid)&&cadena(d.responsable_nombre,1,160)&&cadenaMax(d.proposito,200)&&cadena(d.inicio_local,10,20)&&mG0(d.horometro_entrada)&&mG0(d.km_entrada)&&mCb(d.combustible_entrada)&&mAc(d.aceite_entrada)&&mCP(d.checklist_previo)&&mSM(d);}
+  function mUsCi(d,id,un){return (d.horometro_salida==null||d.horometro_entrada==null||d.horometro_salida>=d.horometro_entrada)&&(d.km_salida==null||d.km_entrada==null||d.km_salida>=d.km_entrada)&&(!d.falla_critica||d.falla_reportada)&&(!d.falla_reportada||(d.mantenimiento_generado_id is string&&existsAfter(/databases/$(database)/documents/maquinaria_mantenimientos/$(d.mantenimiento_generado_id))))&&un.uso_activo==null&&un.ultimo_uso_id==id&&(!d.falla_critica||un.estado=='Fuera_de_servicio');}
+  function mUsAl(un,d,id){return (d.estado=='En_uso'&&d.fin_en==null&&d.fin_local==null&&d.duracion_minutos==null&&d.horometro_salida==null&&d.km_salida==null&&d.combustible_salida==null&&d.aceite_salida==null&&!d.falla_reportada&&!d.falla_critica&&d.mantenimiento_generado_id==null&&un.uso_activo!=null&&un.uso_activo.uso_id==id)||(d.estado=='Finalizado'&&d.fin_en==request.time&&d.fin_local is string&&d.duracion_minutos is int&&mUsCi(d,id,un));}
+  function mUsCrP(p,d,id){let un=mUnP(d.unidad_id);return (d.responsable_uid==request.auth.uid?esTeslaOAdminDePerfil(p):mJA(p))&&exists(un)&&get(un).data.estado=='Operativa'&&existsAfter(un)&&mUsAl(getAfter(un).data,d,id);}
+  function mUsCr(d,id){let u=mU();let uid=request.auth.uid;let t=request.time;return isSignedIn()&&d.creado_por_uid==uid&&d.actualizado_por_uid==uid&&d.inicio_en==t&&d.actualizado_en==t&&mUsOk(d,id)&&exists(u)&&mUsCrP(get(u).data,d,id);}
+  function mUsUpP(p,d,id){let un=mUnP(resource.data.unidad_id);return ((resource.data.responsable_uid==request.auth.uid&&esTeslaActivoDePerfil(p))||mJA(p))&&existsAfter(un)&&mUsCi(d,id,getAfter(un).data);}
+  function mUsUp(d,id){let u=mU();let t=request.time;return isSignedIn()&&resource.data.estado=='En_uso'&&d.estado=='Finalizado'&&d.size()==34&&d.id==id&&d.fin_en==t&&d.actualizado_en==t&&d.actualizado_por_uid==request.auth.uid&&camposCambiados().hasOnly(['estado','fin_local','fin_en','duracion_minutos','horometro_salida','km_salida','combustible_salida','carga_combustible_litros','aceite_salida','observaciones','falla_reportada','falla_critica','mantenimiento_generado_id','extras','actualizado_por_uid','actualizado_en'])&&mSM(d)&&exists(u)&&mUsUpP(get(u).data,d,id);}
+  function mMtOk(d,id){let c=['id','unidad_id','unidad_nombre','uso_origen_id','tipo','critico','estado','descripcion','resolucion','horometro_registro','km_registro','fotos_media_ids','reportado_por_uid','reportado_por_nombre','creado_en','cerrado_por_uid','cerrado_en','extras','actualizado_por_uid','actualizado_en'];return d.size()==20&&d.keys().hasAll(c)&&d.id==id&&mId(id)&&mId(d.unidad_id)&&cadena(d.unidad_nombre,1,100)&&mIN(d.uso_origen_id)&&d.tipo in ['Preventivo','Correctivo']&&d.critico is bool&&d.estado in ['Abierto','En_proceso','Cerrado']&&cadena(d.descripcion,3,600)&&cadenaMax(d.resolucion,600)&&mG0(d.horometro_registro)&&mG0(d.km_registro)&&mFo(d.fotos_media_ids)&&mId(d.reportado_por_uid)&&cadena(d.reportado_por_nombre,1,160)&&d.creado_en is timestamp&&mIN(d.cerrado_por_uid)&&(d.cerrado_en==null||d.cerrado_en is timestamp)&&esExtrasValido(d.extras);}
+  function mMtCrP(p,d){return d.tipo=='Correctivo'?esTeslaOAdminDePerfil(p):mJA(p);}
+  function mMtCr(d,id){let u=mU();let uid=request.auth.uid;let t=request.time;return isSignedIn()&&d.estado=='Abierto'&&d.cerrado_por_uid==null&&d.cerrado_en==null&&d.reportado_por_uid==uid&&d.actualizado_por_uid==uid&&d.creado_en==t&&d.actualizado_en==t&&mMtOk(d,id)&&exists(mUnP(d.unidad_id))&&exists(u)&&mMtCrP(get(u).data,d);}
+  function mMtUp(d,id){let u=mU();let uid=request.auth.uid;let t=request.time;return isSignedIn()&&resource.data.estado in ['Abierto','En_proceso']&&d.actualizado_por_uid==uid&&d.actualizado_en==t&&!camposCambiados().hasAny(['id','unidad_id','unidad_nombre','uso_origen_id','tipo','reportado_por_uid','reportado_por_nombre','creado_en'])&&(d.estado=='Cerrado'?(d.cerrado_por_uid==uid&&d.cerrado_en==t&&d.resolucion.size()>=3):(d.cerrado_por_uid==null&&d.cerrado_en==null))&&mMtOk(d,id)&&exists(u)&&mJA(get(u).data);}
+

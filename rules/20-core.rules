@@ -1,0 +1,136 @@
+    // =============================================================
+    // usuarios/{uid}
+    // =============================================================
+    match /usuarios/{uid} {
+
+      // Lectura individual: dueño siempre (evaluado primero para evitar get()),
+      // Administrador Activo, Jefe de Ayudantía (solo su ayudantía),
+      // o Encargado sin ayudantía (Opción B sobre Brigadistas de sus grupos_a_cargo).
+      allow get: if esPropietario(uid) || puedeLeerUsuarioPorTercero();
+
+      // Consultas (list): Administrador, Jefe de Ayudantía (solo su ayudantía),
+      // o Encargado sin ayudantía restringido a Brigadistas de sus grupos_a_cargo.
+      allow list: if puedeLeerUsuarioPorTercero();
+
+      // Alta: solo el propio usuario, con esquema válido y valores iniciales
+      // forzados sin auto-escalamiento.
+      allow create: if esPropietario(uid)
+                    && esUsuarioValido(request.resource.data, uid)
+                    && tieneValoresIniciales(request.resource.data);
+
+      // Actualización unificada (calcula camposCambiados() una sola vez y
+      // evalúa adscripción -> autorización -> esUsuarioValido):
+      // (a1) Dueño en estatus 'Pendiente' (corrección de datos de registro previos a aprobación)
+      // (a2) Dueño en estatus 'Activo' (solo datos operativos/médicos no identitarios + tiene_foto)
+      // (b) Jefe de Ayudantía Activo (exclusivo de su propia ayudantía, sin autoasignación)
+      // (c) Encargado sin ayudantía Opción B (Brigadistas ajenos en grupos_a_cargo)
+      // (d) Administrador Activo (campos privilegiados + corrección de identidad)
+      allow update: if isSignedIn()
+                    && request.resource.data.actualizado_en == request.time
+                    && puedeActualizarUsuario(uid);
+
+      // Nunca se eliminan usuarios (se dan de baja con estatus 'Inactivo').
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // perfiles_operativos/{uid} — proyección mínima operativa
+    // =============================================================
+    match /perfiles_operativos/{uid} {
+
+      // Lectura y listado: propio titular, Administrador Activo, Jefe de Ayudantía
+      // (solo su ayudantía) o Encargado sin ayudantía Activo.
+      allow get, list: if esPropietario(uid) || puedeLeerPerfilOperativoPorTercero();
+
+      // Alta y actualización:
+      // (a) Propio titular sin privilegios en alta inicial, recuperación de cuenta
+      //     huérfana o mientras usuarios/{uid} permanezca en 'Pendiente' (cortocircuito
+      //     previo a perfilPropio() para soportar writeBatch de alta inicial).
+      // (b) Administrador Activo o Jefe de Ayudantía Activo (restringido a su ayudantía).
+      allow create, update: if esPerfilOperativoValido(request.resource.data, uid)
+                            && (puedeEscribirPerfilOperativoPropioPendiente(uid)
+                                || puedeEscribirPerfilOperativo());
+
+      // Nunca se eliminan proyecciones operativas.
+      allow delete: if false;
+    }
+
+    // =============================================================
+    // catalogos/{catalogoId} — catálogos configurables (ej. subgrupos)
+    // =============================================================
+    match /catalogos/{catalogoId} {
+
+      // Lectura y listado: cualquier usuario con cuenta Activa.
+      allow get, list: if esActivo();
+
+      // Alta y actualización: Administrador Activo, o Jefe Tesla Activo únicamente
+      // sobre el documento 'claves_version', siempre con esquema completo.
+      allow create, update: if (esAdminActivo()
+                                || (catalogoId == 'claves_version' && esJefeTesla()))
+                            && esCatalogoValido(request.resource.data, catalogoId);
+
+      // Eliminación: solo Administrador Activo.
+      allow delete: if esAdminActivo();
+    }
+
+    // =============================================================
+    // incidencias_personal/{incidenciaId} — bitácora inmutable
+    // =============================================================
+    match /incidencias_personal/{incidenciaId} {
+
+      // Lectura individual: Admin, Encargado creador, Jefe de Ayudantía (si el
+      // usuario objetivo es de su ayudantía) o Encargado sin ayudantía (grupos_a_cargo).
+      allow get: if puedeLeerIncidenciaGet();
+
+      // Listado: Admin o Encargado Activo filtrado a sus propias incidencias.
+      allow list: if esAdminActivo()
+                  || (esEncargadoActivo()
+                      && resource.data.creado_por_uid == request.auth.uid);
+
+      // Alta: esquema válido + Admin, Jefe de Ayudantía (solo Brigadistas de su
+      // ayudantía y operativo nulo o no finalizado) o Encargado sin ayudantía.
+      allow create: if esIncidenciaPersonalValida(request.resource.data, incidenciaId)
+                    && puedeCrearIncidencia(request.resource.data);
+
+      // Inmutable: nunca se edita ni se elimina.
+      allow update, delete: if false;
+    }
+
+    // =============================================================
+    // auditoria_eventos/{eventoId} — bitácora inmutable
+    // =============================================================
+    match /auditoria_eventos/{eventoId} {
+
+      // Solo un Administrador Activo puede consultar la bitácora.
+      allow get, list: if esAdminActivo();
+
+      // Alta restringida por rol: Admin (todos los tipos) y Encargado/Jefe de
+      // Ayudantía (solo eventos operativos de su rol); Brigadista bloqueado.
+      allow create: if puedeCrearEventoAuditoria(request.resource.data)
+                    && esEventoValido(request.resource.data);
+
+      // Inmutable: nunca se edita ni se borra.
+      allow update, delete: if false;
+    }
+
+    // =============================================================
+    // fotos_perfiles/{uid} — foto de perfil WebP en base64
+    // =============================================================
+    match /fotos_perfiles/{uid} {
+
+      // Lectura individual: el dueño (evaluado primero para evitar un get())
+      // o cualquier usuario con cuenta Activa.
+      allow get: if esPropietario(uid) || esActivo();
+
+      // No se permite listar fotos de perfil en bloque.
+      allow list: if false;
+
+      // Alta y actualización: el dueño Activo o un Administrador Activo,
+      // validando siempre el esquema completo y el formato WebP base64.
+      allow create, update: if ((esPropietario(uid) && esActivo()) || esAdminActivo())
+                            && esFotoPerfilValida(request.resource.data, uid);
+
+      // Eliminación: el dueño Activo o un Administrador Activo.
+      allow delete: if (esPropietario(uid) && esActivo()) || esAdminActivo();
+    }
+

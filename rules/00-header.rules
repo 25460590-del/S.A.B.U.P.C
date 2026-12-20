@@ -1,0 +1,296 @@
+rules_version = '2';
+
+// ===============================================================
+// S.A.B.U.P.C — Reglas de seguridad de Cloud Firestore (v1.1)
+// Proyecto: sabupc-colima · Base de datos: (default)
+// ===============================================================
+//
+// PROTOTIPO: revisar y probar en el emulador antes de producción.
+//
+// Modelo de datos asumido
+// ---------------------------------------------------------------
+// Colección: usuarios/{uid}   (ID del documento = UID de Firebase Auth)
+//   Campos obligatorios base (28, retrocompatibles con v1.0):
+//   - uid: string (== ID del documento, inmutable)
+//   - correo: string (== request.auth.token.email al crear, inmutable)
+//   - nombres: string 1..80                (editable por dueño Pendiente o Admin)
+//   - apellido_paterno: string 1..60       (editable por dueño Pendiente o Admin)
+//   - apellido_materno: string 0..60       (editable por dueño Pendiente o Admin)
+//   - fecha_nacimiento: string 'AAAA-MM-DD' (10 caracteres; solo dueño Pendiente)
+//   - sexo: 'Mujer' | 'Hombre' | 'Prefiero no decir' (solo dueño Pendiente)
+//   - telefono_fijo: string 0..20          (editable por dueño Pendiente o Activo)
+//   - celular: string 1..20                (editable por dueño Pendiente o Activo)
+//   - celular_con_whatsapp: bool           (editable por dueño Pendiente o Activo)
+//   - nivel_academico: 'Media Superior' | 'Superior' | 'Egresado' | 'Estudiante externo UdeC' (solo dueño Pendiente)
+//   - escuela_carrera: string 1..120       (solo dueño Pendiente)
+//   - numero_cuenta: string 1..12 ('0' si no aplica; editable por dueño Pendiente o Admin)
+//   - tipo_sangre: 'O+' | 'O-' | 'A+' | 'A-' | 'B+' | 'B-' | 'AB+' | 'AB-'
+//   - alergias: string 0..300
+//   - padecimientos_medicamentos: string 0..500
+//   - contacto_emergencia_nombre: string 1..120
+//   - contacto_emergencia_telefono: string 1..20
+//   - grupo_operativo: 'Alfa' | 'Omega' | 'Ninguno'                  (PRIVILEGIADO)
+//   - ayudantia_slot: 'Capacitación' | 'Administración de Personal' |
+//                     'Tesla' | 'Socorros' | 'Logística' | 'Ninguna'  (PRIVILEGIADO)
+//   - rol_sistema: 'Brigadista' | 'Encargado' | 'Administrador'      (PRIVILEGIADO)
+//   - autorizado_radio: bool                                         (PRIVILEGIADO)
+//   - clave_personal_radio: string 1..10 | null                      (PRIVILEGIADO)
+//   - estatus: 'Pendiente' | 'Activo' | 'Inactivo'                   (PRIVILEGIADO)
+//   - qr_codigo_unico: string 1..64 | null                           (PRIVILEGIADO)
+//   - tiene_foto: bool                                               (solo dueño Activo)
+//   - creado_en: timestamp (inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//   Campos opcionales v1.1 (jerarquía escalable y contacto de emergencia):
+//   - etapa: 'Alfa' | 'Omega' | 'SIERRA' | 'Grupo Operativo'         (PRIVILEGIADO)
+//   - subgrupo: string 0..60                                         (PRIVILEGIADO)
+//   - ayudantia: 'Capacitación' | 'Administración de Personal' |
+//                'Tesla' | 'Socorros' | 'Logística' | 'Ninguna'      (PRIVILEGIADO)
+//   - grupos_a_cargo: list (<= 30 elementos)                         (PRIVILEGIADO)
+//   - clave_radio: string 0..20 | null                               (PRIVILEGIADO)
+//   - contacto_emergencia_parentesco: string 0..60                   (editable por dueño Pendiente o Activo)
+//
+// Colección: perfiles_operativos/{uid}   (proyección mínima sin PII médico)
+//   Escritura por Admin Activo, Jefe de Ayudantía Activo (su ayudantía), o por el
+//   propio titular sin privilegios en alta inicial / recuperación huérfana / estatus Pendiente.
+//   - uid: string (== ID del documento, inmutable)
+//   - nombre_completo: string 1..200
+//   - numero_cuenta: string 1..12 (opcional)
+//   - estatus: 'Pendiente' | 'Activo' | 'Inactivo'
+//   - etapa: 'Alfa' | 'Omega' | 'SIERRA' | 'Grupo Operativo' | 'Ninguno' (opcional)
+//   - subgrupo: string 0..60 | null (opcional)
+//   - ayudantia: 'Capacitación' | 'Administración de Personal' |
+//                'Tesla' | 'Socorros' | 'Logística' | 'Ninguna' (opcional)
+//   - grupo_operativo: 'Alfa' | 'Omega' | 'Ninguno' (opcional)
+//   - ayudantia_slot: 'Capacitación' | 'Administración de Personal' |
+//                     'Tesla' | 'Socorros' | 'Logística' | 'Ninguna' (opcional)
+//   - qr_codigo_unico: string 1..64 | null (opcional)
+//   - clave_radio: string 0..20 | null (opcional)
+//   - actualizado_en: timestamp (== request.time)
+//
+// Colección: catalogos/{catalogoId}   (catálogos configurables, ej. subgrupos)
+//   - id: string (== ID del documento)
+//   - nombre: string 1..120
+//   - items: list (<= 100 elementos)
+//   - actualizado_en: timestamp (== request.time)
+//   - actualizado_por_uid: string (== request.auth.uid)
+//
+// Colección: incidencias_personal/{incidenciaId}   (bitácora inmutable de incidencias)
+//   - id: string (== ID del documento, inmutable)
+//   - usuario_uid: string 1..128
+//   - usuario_nombre: string 1..200
+//   - operativo_id: string 1..128 | null
+//   - tipo: 'Falta' | 'Retardo' | 'Conducta' | 'Incumplimiento' |
+//           'Reconocimiento' | 'Observación'
+//   - gravedad: 'Baja' | 'Media' | 'Alta'
+//   - descripcion: string 1..1000
+//   - creado_por_uid: string (== request.auth.uid)
+//   - creado_por_nombre: string 1..200
+//   - creado_en: timestamp (== request.time)
+//
+// Colección: auditoria_eventos/{eventoId}   (bitácora inmutable; alta restringida a Admin y Encargado/Jefe según rol)
+//   - tipo: 'APROBACION_USUARIO' | 'RECHAZO_USUARIO' | 'BAJA_USUARIO' | 'CAMBIO_ROL' |
+//           'CREACION_OPERATIVO' | 'CAMBIO_RECEPCION_OPERATIVO' |
+//           'CAMBIO_CONVOCATORIA_OPERATIVO' | 'CAMBIO_MODO_QR' |
+//           'ASIGNACION_EQUIPO' | 'DEVOLUCION_EQUIPO' | 'ACTA_INCIDENCIA' |
+//           'SALIDA_MANUAL' | 'INTENTO_ACCESO_INACTIVO' |
+//           'CREACION_CANAL_RADIO' | 'EDICION_BITACORA_RADIO' | 'SEED_CLAVES_REBACE' |
+//           'EDICION_CATALOGO_CLAVES' | 'ACTUALIZACION_PERSONAL' | 'ASIGNACION_RADIO' |
+//           'FINALIZACION_OPERATIVO' | 'CANCELACION_OPERATIVO' | 'ELIMINACION_OPERATIVO' |
+//           'INCIDENCIA_PERSONAL' | 'EDICION_CATALOGO_SUBGRUPOS' | 'PROMOCION_LOTE' |
+//           'CORRECCION_IDENTIDAD' | 'APERTURA_EVENTO_CECOM' |
+//           'CIERRE_EVENTO_CECOM' | 'SYNC_OPERADORES_RADIO'
+//   - actor_uid: string (== request.auth.uid)
+//   - actor_nombre: string 1..200
+//   - objetivo_uid: string 1..128
+//   - objetivo_nombre: string 1..200
+//   - detalle: string 0..500
+//   - creado_en: timestamp (== request.time)
+//   Campos opcionales (obligatorios con longitud 1..500 cuando tipo == 'CORRECCION_IDENTIDAD'):
+//   - valor_anterior: string 0..500 | null
+//   - valor_nuevo: string 0..500 | null
+//
+// Colección: fotos_perfiles/{uid}   (foto de perfil WebP en base64, sin Storage)
+//   - uid: string (== ID del documento, inmutable)
+//   - imagen_webp_base64: string 50..160000 (data:image/webp;base64,...)
+//   - actualizado_en: timestamp (== request.time)
+//
+// Colección: operativos/{operativoId}
+//   - id: string (== ID del documento, inmutable)
+//   - nombre: string 1..120
+//   - categoria: 'Operativos Masivos' | 'Proyectos y Soporte Técnico' |
+//                'Guardias Ordinarias' | 'Capacitaciones, Simulacros y Difusión'
+//   - sede: string 1..120
+//   - fecha_inicio: string 10..20
+//   - fecha_fin: string 0..20
+//   - descripcion: string 0..500
+//   - recepcion_abierta: bool
+//   - modo_qr: 'estatico' | 'dinamico'
+//   - qr_token_estatico: string 1..128 (opcional por retrocompatibilidad; secreto en secretos/estatico)
+//   - estatus: 'Activo' | 'Finalizado' | 'Cancelado' (opcional, por defecto 'Activo';
+//              'Finalizado' y 'Cancelado' son irreversibles; solo Admin cambia estatus)
+//   - convocatoria_abierta: bool (opcional, por defecto false)
+//   - cupo_sugerido: int 1..1000 | null (opcional, por defecto null = sin límite)
+//   - prerregistros_count: int >= 0 (opcional, legado/inicial; el conteo vivo vive en meta/contador)
+//   - creado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - creado_por_nombre: string 1..200 (inmutable)
+//   - creado_en: timestamp (== request.time al crear, inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//
+// Subcolección: operativos/{operativoId}/meta/contador   (conteo desacoplado Plan Spark)
+//   - prerregistros_count: int >= 0
+//   - actualizado_en: timestamp (== request.time)
+//
+// Subcolección: operativos/{operativoId}/secretos/{estatico | vigente | totp}
+//   Lectura/escritura exclusiva de Encargado o Administrador Activo (NUNCA Brigadista):
+//   - secretos/estatico: { token: string 8..128, actualizado_en: timestamp }
+//   - secretos/vigente:  { nonce: string 6..64, nonce_anterior: string 6..64 | null,
+//                          actualizado_en: timestamp }
+//   - secretos/totp:     legado deprecado (solo get para Encargado/Admin; sin escrituras)
+//
+// Subcolección: operativos/{operativoId}/presentes/{uid}   (candado atómico anti-duplicados)
+//   - asistencia_id: string 1..128
+//   - usuario_uid: string (== uid)
+//   - operativo_id: string (== operativoId)
+//   - ayudantia_slot: 'Capacitación' | 'Administración de Personal' |
+//                     'Tesla' | 'Socorros' | 'Logística' | 'Ninguna'
+//   - creado_en: timestamp (== request.time)
+//
+// Subcolección: operativos/{operativoId}/prerregistros/{uid}   (ID = usuario_uid)
+//   - usuario_uid: string (== ID del documento, inmutable)
+//   - usuario_nombre: string 1..200
+//   - usuario_cuenta: string 1..12
+//   - etapa: 'Alfa' | 'Omega' | 'SIERRA' | 'Grupo Operativo'
+//   - subgrupo: string 0..60
+//   - ayudantia: 'Capacitación' | 'Administración de Personal' |
+//                'Tesla' | 'Socorros' | 'Logística' | 'Ninguna'
+//   - origen: 'Autoregistro' | 'Manual_Encargado'
+//   - registrado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - fecha_registro: timestamp (== request.time al crear, inmutable)
+//   Campos opcionales (en update se validan parcialmente los campos tocados para
+//   compatibilidad con documentos históricos legacy con ayudantia o ayudantia_slot):
+//   - ayudantia_slot: string (== ayudantia, inmutable)
+//   - rol_en_turno: rol operativo válido (editable en convocatoria por Admin/Encargado)
+//   - rol_editado_manual: bool (opcional)
+//   - actualizado_en: timestamp (== request.time al crear/editar)
+//
+// Colección: asistencias_personal/{asistenciaId}
+//   - id: string (== ID del documento, inmutable)
+//   - operativo_id: string 1..128 (inmutable)
+//   - operativo_nombre: string 1..120 (inmutable)
+//   - usuario_uid: string 1..128 (inmutable)
+//   - usuario_nombre: string 1..200 (inmutable)
+//   - usuario_cuenta: string 1..12 (inmutable)
+//   - grupo_operativo: 'Alfa' | 'Omega' | 'Ninguno' (inmutable)
+//   - ayudantia_slot: 'Capacitación' | 'Administración de Personal' |
+//                     'Tesla' | 'Socorros' | 'Logística' | 'Ninguna' (inmutable)
+//   - rol_en_turno: 'Búsqueda y Rescate' | 'Radios' | 'Encargados' |
+//                   'Abastecedores' | 'Atención' | 'Sin definir' (y legados)
+//   - estado_operativo: 'En servicio' | 'En descanso' | 'Reserva' | 'Retirado'
+//   - signos_vitales: map { spo2, fc, fr, ta, temp, tomado_en, tomado_por } | null
+//   - metodo_entrada: 'QR_Operativo_TOTP' | 'QR_Operativo_Estatico' |
+//                     'QR_Credencial' | 'Manual' (inmutable)
+//   - hora_entrada: timestamp (== request.time al crear, inmutable)
+//   - hora_salida: timestamp | null (sujeto a Candado Duro de Salida)
+//   - horas_totales: number >= 0 | null
+//   - salida_cerrada_manual: bool
+//   - equipos_bupc_pendientes: int >= 0
+//   - registrado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - creado_en: timestamp (== request.time al crear, inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//   - prueba_qr: string 1..128 | null (opcional; obligatorio 6..128 y validado contra
+//                secretos/estatico o secretos/vigente en auto-registro QR, inmutable)
+//
+// Colección: equipos_turno/{equipoId}   (aislado por ayudantia_slot para Jefe de Ayudantía;
+//   válvula de escape exclusiva para Admin sobre 'BUPC_Asignado' en operativos cerrados)
+//   - id: string (== ID del documento, inmutable)
+//   - asistencia_id: string 1..128 (inmutable)
+//   - operativo_id: string 1..128 (inmutable)
+//   - usuario_uid: string 1..128 (inmutable)
+//   - usuario_nombre: string 1..200 (inmutable)
+//   - nombre_articulo: string 1..120 (inmutable)
+//   - codigo_inventario: string 0..60 (inmutable)
+//   - origen_material: 'BUPC_Asignado' | 'Propio' (inmutable)
+//   - estado_reporte: 'OK' | 'Con_Falla' | 'Devuelto' | 'Incidencia'
+//   - falla_reportada: string 0..400
+//   - devuelto: bool
+//   - devuelto_en: timestamp | null
+//   - devuelto_por_uid: string 1..128 | null
+//   - acta_incidencia: map { motivo, evidencia_id, registrado_por_uid,
+//                            registrado_por_nombre, registrado_en } | null
+//   - creado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - creado_en: timestamp (== request.time al crear, inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//   Campos opcionales (retrocompatibles con v1.0, inmutables tras creación):
+//   - creado_por_nombre: string 0..200 (opcional)
+//   - operativo_nombre: string 0..120 (opcional)
+//   - cantidad: int 1..99 (opcional, por defecto 1)
+//   - ayudantia_slot: 'Capacitación' | 'Administración de Personal' |
+//                     'Tesla' | 'Socorros' | 'Logística' | 'Ninguna' (opcional, inmutable)
+//
+// Colección: evidencias_equipos/{evidenciaId}   (evidencia fotográfica WebP inmutable;
+//   aislada por ayudantia_slot para Jefe de Ayudantía; soporte de válvula de escape Admin)
+//   - id: string (== ID del documento, inmutable)
+//   - equipo_id: string 1..128 (inmutable)
+//   - asistencia_id: string 1..128 (inmutable)
+//   - operativo_id: string 1..128 (inmutable)
+//   - imagen_webp_base64: string 50..160000 (data:image/webp;base64,...)
+//   - creado_por_uid: string (== request.auth.uid, inmutable)
+//   - creado_en: timestamp (== request.time, inmutable)
+//
+// Colección: canales_radio/{canalId}   (canales de radiocomunicación por operativo)
+//   - id: string (== ID del documento, inmutable)
+//   - operativo_id: string 1..128 (inmutable)
+//   - nombre_canal: string 1..80 (inmutable)
+//   - frecuencia_etiqueta: string 0..40
+//   - unidades_participantes: list (<= 50 elementos)
+//   - creado_por: string 1..200 (inmutable)
+//   - creado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - creado_en: timestamp (== request.time al crear, inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//
+// Colección: bitacora_radio_registros/{registroId}   (bitácora de radio con hora_original inmutable)
+//   - id: string (== ID del documento, inmutable)
+//   - canal_id: string 1..128 (inmutable)
+//   - operativo_id: string 1..128 (inmutable)
+//   - hora_original: string 'HH:MM:SS' (8 caracteres, inmutable)
+//   - origen: string 1..80 (inmutable)
+//   - destinos: list (1..30 elementos, inmutable)
+//   - actividades: string 1..1000
+//   - registrado_por: string 1..200 (inmutable)
+//   - registrado_por_uid: string 1..128 (== request.auth.uid al crear, inmutable)
+//   - fue_editado: bool (false al crear, true al editar)
+//   - actividad_original_respaldo: string 1..1000 | null (null al crear, obligatorio al editar)
+//   - editado_en: timestamp | null (null al crear, == request.time al editar)
+//   - editado_por: string 1..200 | null (null al crear, obligatorio al editar)
+//   - creado_en: timestamp (== request.time al crear, inmutable)
+//   - actualizado_en: timestamp (== request.time en cada escritura)
+//
+// Colección: catalogo_claves/{claveId}   (5 tablas del catálogo ReBaCE v2)
+//   - id: string (== ID del documento)
+//   - tabla: 'codigos_1_100' | 'claves_personales' | 'alfabeto_fonetico' |
+//            'codigo_q' | 'morse_banderolas'
+//   - codigo: string 1..30
+//   - significado: string 1..250
+//   - categoria: string 0..80
+//   - es_basico: bool
+//   - orden: int >= 0
+//
+// Colecciones S.T.B.U.P.C (RFC-02 — Núcleo CECOM, Turnos y Radio v2):
+//   - canales_radio/{canalId} v2: agrega evento_id, app_origen == 'STBUPC',
+//     operativo_id opcional (null en Guardia, coherente con evento en Operativo).
+//   - bitacora_radio_registros/{registroId} v2: 15 campos base + 15 campos v2
+//     (evento_id, turno_id, operador_clave, claves_detectadas, requiere_seguimiento,
+//     atendido_en/por/por_uid, triage_pendiente/id, editado_por_uid, motivo_edicion,
+//     extras, version_esquema == 2, app_origen == 'STBUPC').
+//   - tesla_eventos_cecom/{eventoId}: ciclo de vida Guardia/Operativo (Abierta -> Cerrada).
+//   - tesla_eventos_cecom/{eventoId}/turnos/{turnoId}: relevos atómicos de 1..3 operadores.
+//   - tesla_operadores_radio/{uid}: proyección operativa sin PII para S.T.B.U.P.C.
+//   - tesla_config/app: configuración de app (lectura Tesla/Admin, escritura solo Admin).
+//
+// Los roles viven en el documento usuarios/{uid} (Plan Spark, sin custom claims).
+// El primer Administrador debe asignarse manualmente desde la consola.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
