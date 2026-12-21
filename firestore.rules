@@ -486,8 +486,8 @@ service cloud.firestore {
     function esOperadorRadioValido(uid) {
       let uPath = /databases/$(database)/documents/usuarios/$(uid);
       return cadena(uid, 1, 128)
-          && exists(uPath)
-          && esOperadorRadioCecomDoc(get(uPath).data);
+          && existsAfter(uPath)
+          && esOperadorRadioCecomDoc(getAfter(uPath).data);
     }
 
     // Documento de evento CECOM por ID.
@@ -4322,15 +4322,26 @@ service cloud.firestore {
       // Lectura y listado: integrante Tesla Activo, Administrador Activo u operador de radio CECOM.
       allow get, list: if esTeslaActivo() || esAdminActivo() || puedeRadioCecom();
 
-      // Alta y actualización: Jefe Tesla Activo (solo integrantes Tesla) o
-      // Administrador Activo; si activo == true exige operador de radio válido.
-      allow create, update: if (esJefeTesla() || esAdminActivo())
-                            && esOperadorRadioProyeccionValido(request.resource.data, uid)
-                            && exists(/databases/$(database)/documents/usuarios/$(uid))
+      // Alta y actualización: Jefe Tesla Activo (terceros Tesla, sin autoedición) o
+      // Administrador Activo; en update permite desactivar (activo == false) aunque el
+      // usuario haya pasado a Inactivo o cambiado de ayudantía.
+      allow create: if (esJefeTesla() || esAdminActivo())
+                    && (esAdminActivo() || request.auth.uid != uid)
+                    && esOperadorRadioProyeccionValido(request.resource.data, uid)
+                    && exists(/databases/$(database)/documents/usuarios/$(uid))
+                    && (esAdminActivo()
+                        || esUsuarioTeslaDoc(get(/databases/$(database)/documents/usuarios/$(uid)).data))
+                    && (!request.resource.data.activo
+                        || esOperadorRadioValido(uid));
+
+      allow update: if (esJefeTesla() || esAdminActivo())
+                    && (esAdminActivo() || request.auth.uid != uid)
+                    && esOperadorRadioProyeccionValido(request.resource.data, uid)
+                    && (request.resource.data.activo == false
+                        || (exists(/databases/$(database)/documents/usuarios/$(uid))
                             && (esAdminActivo()
                                 || esUsuarioTeslaDoc(get(/databases/$(database)/documents/usuarios/$(uid)).data))
-                            && (!request.resource.data.activo
-                                || esOperadorRadioValido(uid));
+                            && esOperadorRadioValido(uid)));
 
       // Eliminación: exclusiva de Administrador Activo.
       allow delete: if esAdminActivo();

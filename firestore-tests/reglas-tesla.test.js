@@ -7219,4 +7219,76 @@ describe('RFC-08: Personal TESLA (tesla_perfiles_personal)', () => {
     }
     await assertSucceeds(b.commit());
   });
+
+  test('R08-18: JefeTesla ejecuta writeBatch atomico activando autorizado_radio en usuarios y tesla_operadores_radio', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'usuarios/uBrigTesla'), {
+      autorizado_radio: true,
+      clave_radio: 'TESLA-09',
+      actualizado_en: serverTimestamp(),
+    });
+    b.set(doc(f, 'tesla_operadores_radio/uBrigTesla'), {
+      uid: 'uBrigTesla',
+      nombre_completo: 'Integrante Prueba',
+      clave_radio: 'TESLA-09',
+      activo: true,
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    await assertSucceeds(b.commit());
+  });
+
+  test('R08-19: JefeTesla falla al crear, modificar o desactivar su propio tesla_operadores_radio', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const f = ctx.firestore();
+      const ahora = Timestamp.fromDate(new Date('2026-03-01T12:00:00Z'));
+      await setDoc(doc(f, 'tesla_operadores_radio/uJefeTesla'), {
+        uid: 'uJefeTesla',
+        nombre_completo: 'Jefe Tesla',
+        clave_radio: 'TESLA-01',
+        activo: true,
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: ahora,
+      });
+    });
+
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_operadores_radio/uJefeTesla'), {
+        clave_radio: 'TESLA-99',
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_operadores_radio/uJefeTesla'), {
+        activo: false,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-20: JefeTesla desactiva (activo: false) proyeccion tesla_operadores_radio de usuario Inactivo', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const f = ctx.firestore();
+      const ahora = Timestamp.fromDate(new Date('2026-03-01T12:00:00Z'));
+      await setDoc(doc(f, 'tesla_operadores_radio/uBrigTeslaInactivo'), {
+        uid: 'uBrigTeslaInactivo',
+        nombre_completo: 'Integrante Inactivo',
+        clave_radio: 'TESLA-07',
+        activo: true,
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: ahora,
+      });
+    });
+
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_operadores_radio/uBrigTeslaInactivo'), {
+        activo: false,
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
 });

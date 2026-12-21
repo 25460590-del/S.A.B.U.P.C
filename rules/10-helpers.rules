@@ -190,8 +190,8 @@
     function esOperadorRadioValido(uid) {
       let uPath = /databases/$(database)/documents/usuarios/$(uid);
       return cadena(uid, 1, 128)
-          && exists(uPath)
-          && esOperadorRadioCecomDoc(get(uPath).data);
+          && existsAfter(uPath)
+          && esOperadorRadioCecomDoc(getAfter(uPath).data);
     }
 
     // Documento de evento CECOM por ID.
