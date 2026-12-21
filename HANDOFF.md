@@ -31,3 +31,27 @@ Registro operativo de hitos, despliegues y estado vigente de la plataforma `S.A.
   - Integrado flujo `"Reparar app"` mediante `frontend/src/components/RepararAppModal.tsx` en `PanelActivoPage.tsx` (barra lateral y drawer móvil) y `BarraEstado.tsx`, más enlace directo a `/reparar.html` en `LoginPage.tsx`.
   - Creada página estática de rescate independiente `frontend/public/reparar.html` + `frontend/public/reparar.js` + `frontend/public/reparar.css` (100 % compatible con la CSP de `SEC-1`: 0 `<script>` inline, 0 `onclick=`, 0 `<style>` inline, 0 CDNs externos) y excluida de Workbox (`globIgnores` + `navigateFallbackDenylist`) en `frontend/vite.config.ts`.
 - **Pendiente de cierre tras validación en navegador del canal preview `rfc03b`:** commit en `rfc-03b-corte-radio-frontend`, merge `--no-ff` a `v1.2.1-beta`, `git push origin v1.2.1-beta` y deploy de hosting `live` (`sabupc-colima`).
+
+---
+
+## Corte vigente en producción — `v1.2.1-beta` (`6b6922c`)
+
+### 1. Reglas de Firestore en producción (`firestore.rules`)
+- **Alcance desplegado:**
+  - **`RFC-08` (`cddc9cc`):** colección `tesla_perfiles_personal` y pruebas de emulador.
+  - **`R1.1` (`9f585ff`):** `writeBatch` atómico y guard de autoedición en `tesla_operadores_radio`.
+  - **`RFC-03C` (`0f6f860`):** cierre de escritura legada de Radio sin `evento_id`.
+- **Métricas del bundle compilado:** `9` parciales, `4,595` líneas, `247,581` bytes (`14,563` bytes de margen bajo el límite de `256 KiB`), `sha256=6e6e98c5b69a`.
+- **Verificación en emulador:** `417/417` pruebas en verde.
+
+### 2. Frontend en producción (`frontend/`)
+- **Paridad QR `/q/maq/:id` (`6b6922c`):** portado a `frontend/src/lib/qrStbupc.ts` y conectado en `frontend/src/components/QrScannerModal.tsx`, preservando `/q/act/:id`, `STBUPC:ACT:v1` y `credencial_bupc` v1.
+- **Verificación:** `6/6` pruebas `node --test` en `frontend/tests/qrStbupc.test.ts`, `oxlint` `0/0` en `88` archivos, `verify-contracts.mjs` en `25/25` contratos sin aviso `[WARN]` de `/q/maq/`.
+
+### 3. Comandos de despliegue vigentes (`sabupc-colima`)
+- **Reglas:** `.\firestore-tests\node_modules\.bin\firebase.cmd deploy --only firestore:rules`
+- **Hosting (`https://sabupc-colima.web.app`):** `.\firestore-tests\node_modules\.bin\firebase.cmd deploy --only hosting:sabupc-colima --project sabupc-colima`
+
+### 4. Pendientes abiertos
+- Rediseño RH de `S.A.B.U.P.C.` (que habilitará posteriormente el esquema de `horas_operativas_tesla`).
+- 3 brechas finas no bloqueantes en `puedeActualizarComoEncargado`: validación de `estatus`/`etapa`, `ayudantia_slot != 'Tesla'` y bloqueo entre encargados TESLA.
