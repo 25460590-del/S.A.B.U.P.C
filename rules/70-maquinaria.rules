@@ -3,6 +3,3 @@
   match /maquinaria_usos/{usoId}{allow get,list:if mR();allow create:if mUsCr(request.resource.data,usoId);allow update:if mUsUp(request.resource.data,usoId);allow delete:if false;}
   match /maquinaria_mantenimientos/{mantId}{allow get,list:if mR();allow create:if mMtCr(request.resource.data,mantId);allow update:if mMtUp(request.resource.data,mantId);allow delete:if false;}
 
-    // Todo lo demás está denegado por defecto (no hay más reglas "allow").
-  }
-}

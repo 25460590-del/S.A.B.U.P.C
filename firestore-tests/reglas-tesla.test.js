@@ -6908,3 +6908,315 @@ describe('RFC-07 v1.1 · Maquinaria y Vehículos', () => {
     );
   });
 });
+
+// =====================================================================
+// RFC-08: Personal TESLA (tesla_perfiles_personal/{uid})
+// =====================================================================
+describe('RFC-08: Personal TESLA (tesla_perfiles_personal)', () => {
+  function perfilPersonalTeslaBase(uid, actorUid = 'uJefeTesla', extra = {}) {
+    return {
+      uid,
+      nivel_expertise: 'Intermedio',
+      horas_radiocomunicador: 12.5,
+      horas_operativas_tesla: 24,
+      certificaciones: ['CECOM-B1'],
+      especialidades: ['Radiocomunicación'],
+      ultimo_recalculo_en: null,
+      notas_jefatura: 'Desempeño constante en guardias.',
+      extras: {},
+      creado_en: serverTimestamp(),
+      actualizado_por_uid: actorUid,
+      actualizado_en: serverTimestamp(),
+      ...extra,
+    };
+  }
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const f = ctx.firestore();
+      const ahora = Timestamp.fromDate(new Date('2026-03-01T12:00:00Z'));
+
+      await setDoc(
+        doc(f, 'usuarios/uOpRadioNoTesla'),
+        usuarioBase('uOpRadioNoTesla', {
+          rol_sistema: 'Brigadista',
+          etapa: 'Grupo Operativo',
+          ayudantia: 'Socorros',
+          ayudantia_slot: 'Socorros',
+          autorizado_radio: true,
+          clave_radio: 'R-SOC-01',
+        }),
+      );
+
+      for (const n of [2, 3, 4, 5, 6]) {
+        await setDoc(
+          doc(f, `usuarios/uBrigTesla${n}`),
+          usuarioBase(`uBrigTesla${n}`, {
+            rol_sistema: 'Brigadista',
+            etapa: 'Grupo Operativo',
+            ayudantia: 'Tesla',
+            ayudantia_slot: 'Tesla',
+          }),
+        );
+      }
+
+      await setDoc(
+        doc(f, 'tesla_perfiles_personal/uBrigTesla'),
+        perfilPersonalTeslaBase('uBrigTesla', 'uJefeTesla', {
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+      await setDoc(
+        doc(f, 'tesla_perfiles_personal/uJefeTesla'),
+        perfilPersonalTeslaBase('uJefeTesla', 'uAdminCap', {
+          nivel_expertise: 'Instructor',
+          creado_en: ahora,
+          actualizado_en: ahora,
+        }),
+      );
+    });
+  });
+
+  test('R08-01: JefeTesla lee (get y list) perfiles de tesla_perfiles_personal', async () => {
+    await assertSucceeds(getDoc(doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertSucceeds(getDocs(collection(db('uJefeTesla'), 'tesla_perfiles_personal')));
+  });
+
+  test('R08-02: JefeTesla crea y actualiza perfil de integrante TESLA activo', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTeslaLegacy'),
+        perfilPersonalTeslaBase('uBrigTeslaLegacy', 'uJefeTesla'),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla'), {
+        nivel_expertise: 'Avanzado',
+        horas_operativas_tesla: 40,
+        ultimo_recalculo_en: serverTimestamp(),
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-03: Admin lee (get y list), crea y actualiza perfiles en tesla_perfiles_personal', async () => {
+    await assertSucceeds(getDoc(doc(db('uAdminCap'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertSucceeds(getDocs(collection(db('uAdminCap'), 'tesla_perfiles_personal')));
+    await assertSucceeds(
+      setDoc(
+        doc(db('uAdminCap'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uAdminCap', { nivel_expertise: 'Basico' }),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(db('uAdminCap'), 'tesla_perfiles_personal/uBrigTesla'), {
+        notas_jefatura: 'Validado por administración.',
+        actualizado_por_uid: 'uAdminCap',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-04: Brigadista TESLA lee (get) su propio perfil', async () => {
+    await assertSucceeds(getDoc(doc(db('uBrigTesla'), 'tesla_perfiles_personal/uBrigTesla')));
+  });
+
+  test('R08-05: Brigadista TESLA falla en list de tesla_perfiles_personal', async () => {
+    await assertFails(getDocs(collection(db('uBrigTesla'), 'tesla_perfiles_personal')));
+  });
+
+  test('R08-06: Brigadista TESLA falla en get de perfil ajeno', async () => {
+    await assertFails(getDoc(doc(db('uBrigTesla'), 'tesla_perfiles_personal/uJefeTesla')));
+  });
+
+  test('R08-07: Brigadista TESLA falla en create y update sobre tesla_perfiles_personal', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uBrigTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uBrigTesla'),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uBrigTesla'), 'tesla_perfiles_personal/uBrigTesla'), {
+        notas_jefatura: 'Autoedición no permitida',
+        actualizado_por_uid: 'uBrigTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-08: OperadorRadio no-TESLA falla en get, list, create y update', async () => {
+    await assertFails(getDoc(doc(db('uOpRadioNoTesla'), 'tesla_perfiles_personal/uOpRadioNoTesla')));
+    await assertFails(getDoc(doc(db('uOpRadioNoTesla'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertFails(getDocs(collection(db('uOpRadioNoTesla'), 'tesla_perfiles_personal')));
+    await assertFails(
+      setDoc(
+        doc(db('uOpRadioNoTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uOpRadioNoTesla'),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uOpRadioNoTesla'), 'tesla_perfiles_personal/uBrigTesla'), {
+        horas_radiocomunicador: 99,
+        actualizado_por_uid: 'uOpRadioNoTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-09: Socorros (Brigadista y Jefe) falla en get, list, create y update', async () => {
+    await assertFails(getDoc(doc(db('uBrigSocorros'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertFails(getDocs(collection(db('uBrigSocorros'), 'tesla_perfiles_personal')));
+    await assertFails(getDoc(doc(db('uJefeSocorros'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertFails(getDocs(collection(db('uJefeSocorros'), 'tesla_perfiles_personal')));
+    await assertFails(
+      setDoc(
+        doc(db('uJefeSocorros'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeSocorros'),
+      ),
+    );
+    await assertFails(
+      updateDoc(doc(db('uJefeSocorros'), 'tesla_perfiles_personal/uBrigTesla'), {
+        notas_jefatura: 'Intento desde Socorros',
+        actualizado_por_uid: 'uJefeSocorros',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('R08-10: JefeTesla falla al crear perfil de integrante de Socorros', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigSocorros'),
+        perfilPersonalTeslaBase('uBrigSocorros', 'uJefeTesla'),
+      ),
+    );
+  });
+
+  test('R08-11: JefeTesla y Admin fallan al crear perfil para UID inexistente en usuarios', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uNoExiste999'),
+        perfilPersonalTeslaBase('uNoExiste999', 'uJefeTesla'),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uAdminCap'), 'tesla_perfiles_personal/uNoExiste999'),
+        perfilPersonalTeslaBase('uNoExiste999', 'uAdminCap'),
+      ),
+    );
+  });
+
+  test('R08-12: Rechaza horas_radiocomunicador o horas_operativas_tesla negativas', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', { horas_radiocomunicador: -1 }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', { horas_operativas_tesla: -0.5 }),
+      ),
+    );
+  });
+
+  test('R08-13: Rechaza extras con mas de 20 claves', async () => {
+    const extras21 = {};
+    for (let i = 1; i <= 21; i += 1) {
+      extras21[`k${i}`] = i;
+    }
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', { extras: extras21 }),
+      ),
+    );
+  });
+
+  test('R08-14: Rechaza nivel_expertise invalido, listas sobre limite o notas_jefatura > 400', async () => {
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', { nivel_expertise: 'Experto' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', {
+          certificaciones: Array.from({ length: 21 }, (_, i) => `C-${i}`),
+        }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', {
+          especialidades: Array.from({ length: 11 }, (_, i) => `E-${i}`),
+        }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla', {
+          notas_jefatura: 'A'.repeat(401),
+        }),
+      ),
+    );
+  });
+
+  test('R08-15: Rechaza mutacion de creado_en/uid en update o campos extra fuera de 12', async () => {
+    await assertFails(
+      updateDoc(doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla'), {
+        creado_en: serverTimestamp(),
+        actualizado_por_uid: 'uJefeTesla',
+        actualizado_en: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      setDoc(
+        doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla2'),
+        {
+          ...perfilPersonalTeslaBase('uBrigTesla2', 'uJefeTesla'),
+          campo_no_permitido: true,
+        },
+      ),
+    );
+  });
+
+  test('R08-16: delete esta prohibido para todos los roles (JefeTesla, Admin, Brigadista)', async () => {
+    await assertFails(deleteDoc(doc(db('uJefeTesla'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertFails(deleteDoc(doc(db('uAdminCap'), 'tesla_perfiles_personal/uBrigTesla')));
+    await assertFails(deleteDoc(doc(db('uBrigTesla'), 'tesla_perfiles_personal/uBrigTesla')));
+  });
+
+  test('R08-17: ADR-02 batch write de 6 perfiles TESLA por JefeTesla cumple <= 20 accesos', async () => {
+    const f = db('uJefeTesla');
+    const b = writeBatch(f);
+    b.update(doc(f, 'tesla_perfiles_personal/uBrigTesla'), {
+      horas_radiocomunicador: 18,
+      horas_operativas_tesla: 32,
+      ultimo_recalculo_en: serverTimestamp(),
+      actualizado_por_uid: 'uJefeTesla',
+      actualizado_en: serverTimestamp(),
+    });
+    for (const n of [2, 3, 4, 5, 6]) {
+      const uid = `uBrigTesla${n}`;
+      b.set(
+        doc(f, `tesla_perfiles_personal/${uid}`),
+        perfilPersonalTeslaBase(uid, 'uJefeTesla', {
+          horas_radiocomunicador: n * 2,
+          horas_operativas_tesla: n * 5,
+          ultimo_recalculo_en: serverTimestamp(),
+        }),
+      );
+    }
+    await assertSucceeds(b.commit());
+  });
+});

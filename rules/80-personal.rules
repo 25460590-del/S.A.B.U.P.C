@@ -1,0 +1,11 @@
+  // --- RFC-08: Personal TESLA (tesla_perfiles_personal/{uid}, 12 campos, delete:false) ---
+  function esPerfilPersonalTeslaValido(d,uid){let c=['uid','nivel_expertise','horas_radiocomunicador','horas_operativas_tesla','certificaciones','especialidades','ultimo_recalculo_en','notas_jefatura','extras','creado_en','actualizado_por_uid','actualizado_en'];return d.size()==12&&d.keys().hasAll(c)&&d.uid==uid&&mId(uid)&&d.nivel_expertise in ['Basico','Intermedio','Avanzado','Instructor']&&d.horas_radiocomunicador is number&&d.horas_radiocomunicador>=0&&d.horas_operativas_tesla is number&&d.horas_operativas_tesla>=0&&d.certificaciones is list&&d.certificaciones.size()<=20&&d.especialidades is list&&d.especialidades.size()<=10&&(d.ultimo_recalculo_en==null||d.ultimo_recalculo_en is timestamp)&&cadenaMax(d.notas_jefatura,400)&&esExtrasValido(d.extras)&&d.creado_en is timestamp&&mId(d.actualizado_por_uid)&&d.actualizado_por_uid==request.auth.uid&&d.actualizado_en==request.time;}
+  function pGt(uid){let u=mU();return isSignedIn()&&exists(u)&&(uid==request.auth.uid?esTeslaOAdminDePerfil(get(u).data):mJA(get(u).data));}
+  function pLs(){let u=mU();return isSignedIn()&&exists(u)&&mJA(get(u).data);}
+  function pWrP(p,uid){let t=/databases/$(database)/documents/usuarios/$(uid);return mJA(p)&&exists(t)&&(p.rol_sistema=='Administrador'||esUsuarioTeslaDoc(get(t).data));}
+  function pWr(uid){let u=mU();return exists(u)&&pWrP(get(u).data,uid);}
+  match /tesla_perfiles_personal/{uid}{allow get:if pGt(uid);allow list:if pLs();allow create:if isSignedIn()&&esPerfilPersonalTeslaValido(request.resource.data,uid)&&request.resource.data.creado_en==request.time&&pWr(uid);allow update:if isSignedIn()&&esPerfilPersonalTeslaValido(request.resource.data,uid)&&request.resource.data.uid==resource.data.uid&&request.resource.data.creado_en==resource.data.creado_en&&pWr(uid);allow delete:if false;}
+
+    // Todo lo demás está denegado por defecto (no hay más reglas "allow").
+  }
+}
