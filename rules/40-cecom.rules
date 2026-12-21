@@ -9,42 +9,28 @@
                        || esJefeTesla()
                        || (esTeslaActivo() && resource.data.evento_id is string);
 
-      // Alta: rama legada SABUPC (sin evento_id) intacta; rama aditiva v2 (con evento_id)
-      // para operadores de radio Tesla o Jefe Tesla sobre evento CECOM abierto y coherente.
-      allow create: if !('evento_id' in request.resource.data)
-          ? (puedeUsarRadio()
-             && esCanalRadioValido(request.resource.data, canalId)
-             && operativoNoFinalizado(request.resource.data.operativo_id)
-             && request.resource.data.creado_por_uid == request.auth.uid
-             && request.resource.data.creado_en == request.time
-             && request.resource.data.actualizado_en == request.time)
-          : ((puedeRadioCecom() || esJefeTesla())
-             && esCanalRadioV2Valido(request.resource.data, canalId)
-             && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
-                                             request.resource.data.operativo_id)
-             && request.resource.data.creado_por_uid == request.auth.uid
-             && request.resource.data.creado_en == request.time
-             && request.resource.data.actualizado_en == request.time);
+      // Alta: exclusiva de Radio v2 (S.T.B.U.P.C.) sobre evento CECOM abierto y
+      // coherente; escritura legada SABUPC (sin evento_id) cerrada (RFC-03C).
+      allow create: if 'evento_id' in request.resource.data
+                    && (puedeRadioCecom() || esJefeTesla())
+                    && esCanalRadioV2Valido(request.resource.data, canalId)
+                    && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
+                                                    request.resource.data.operativo_id)
+                    && request.resource.data.creado_por_uid == request.auth.uid
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time;
 
-      // Actualización: rama legada SABUPC intacta; rama aditiva v2 exige evento CECOM
-      // abierto y coherente y permite únicamente unidades_participantes,
-      // frecuencia_etiqueta y actualizado_en == request.time.
-      allow update: if !('evento_id' in resource.data)
-          ? (puedeUsarRadio()
-             && operativoNoFinalizado(resource.data.operativo_id)
-             && camposCambiados().hasOnly(['unidades_participantes',
-                                           'frecuencia_etiqueta',
-                                           'actualizado_en'])
-             && request.resource.data.actualizado_en == request.time
-             && esCanalRadioValido(request.resource.data, canalId))
-          : ((puedeRadioCecom() || esJefeTesla())
-             && eventoCecomAbiertoYCoherente(resource.data.evento_id,
-                                             resource.data.operativo_id)
-             && camposCambiados().hasOnly(['unidades_participantes',
-                                           'frecuencia_etiqueta',
-                                           'actualizado_en'])
-             && request.resource.data.actualizado_en == request.time
-             && esCanalRadioV2Valido(request.resource.data, canalId));
+      // Actualización: exclusiva de Radio v2 (S.T.B.U.P.C.) sobre evento CECOM
+      // abierto y coherente; documentos legados sin evento_id son solo lectura (RFC-03C).
+      allow update: if 'evento_id' in resource.data
+                    && (puedeRadioCecom() || esJefeTesla())
+                    && eventoCecomAbiertoYCoherente(resource.data.evento_id,
+                                                    resource.data.operativo_id)
+                    && camposCambiados().hasOnly(['unidades_participantes',
+                                                  'frecuencia_etiqueta',
+                                                  'actualizado_en'])
+                    && request.resource.data.actualizado_en == request.time
+                    && esCanalRadioV2Valido(request.resource.data, canalId);
 
       // Nunca se eliminan canales de radio.
       allow delete: if false;
@@ -61,56 +47,32 @@
                        || esJefeTesla()
                        || (esTeslaActivo() && resource.data.evento_id is string);
 
-      // Alta: rama legada SABUPC (sin evento_id) intacta; rama aditiva v2 (con evento_id)
-      // para operadores de radio Tesla sobre evento CECOM abierto y coherente.
-      allow create: if !('evento_id' in request.resource.data)
-          ? (puedeUsarRadio()
-             && esRegistroBitacoraRadioValido(request.resource.data, registroId)
-             && operativoNoFinalizado(request.resource.data.operativo_id)
-             && request.resource.data.registrado_por_uid == request.auth.uid
-             && request.resource.data.fue_editado == false
-             && request.resource.data.actividad_original_respaldo == null
-             && request.resource.data.editado_en == null
-             && request.resource.data.editado_por == null
-             && request.resource.data.creado_en == request.time
-             && request.resource.data.actualizado_en == request.time)
-          : (puedeRadioCecom()
-             && esRegistroBitacoraRadioV2Valido(request.resource.data, registroId)
-             && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
-                                             request.resource.data.operativo_id)
-             && request.resource.data.registrado_por_uid == request.auth.uid
-             && request.resource.data.fue_editado == false
-             && request.resource.data.actividad_original_respaldo == null
-             && request.resource.data.editado_en == null
-             && request.resource.data.editado_por == null
-             && request.resource.data.editado_por_uid == null
-             && request.resource.data.motivo_edicion == null
-             && request.resource.data.atendido_en == null
-             && request.resource.data.atendido_por == null
-             && request.resource.data.atendido_por_uid == null
-             && request.resource.data.triage_id == null
-             && request.resource.data.creado_en == request.time
-             && request.resource.data.actualizado_en == request.time);
+      // Alta: exclusiva de Radio v2 (S.T.B.U.P.C.) sobre evento CECOM abierto y
+      // coherente; escritura legada SABUPC (sin evento_id) cerrada (RFC-03C).
+      allow create: if 'evento_id' in request.resource.data
+                    && puedeRadioCecom()
+                    && esRegistroBitacoraRadioV2Valido(request.resource.data, registroId)
+                    && eventoCecomAbiertoYCoherente(request.resource.data.evento_id,
+                                                    request.resource.data.operativo_id)
+                    && request.resource.data.registrado_por_uid == request.auth.uid
+                    && request.resource.data.fue_editado == false
+                    && request.resource.data.actividad_original_respaldo == null
+                    && request.resource.data.editado_en == null
+                    && request.resource.data.editado_por == null
+                    && request.resource.data.editado_por_uid == null
+                    && request.resource.data.motivo_edicion == null
+                    && request.resource.data.atendido_en == null
+                    && request.resource.data.atendido_por == null
+                    && request.resource.data.atendido_por_uid == null
+                    && request.resource.data.triage_id == null
+                    && request.resource.data.creado_en == request.time
+                    && request.resource.data.actualizado_en == request.time;
 
       // Actualización controlada (INMUTABILIDAD CRÍTICA):
-      // rama legada SABUPC intacta; rama aditiva v2 exige evento CECOM abierto y
-      // coherente con dos sub-ramas (edición auditada y seguimiento/atención).
-      allow update: if !('evento_id' in resource.data)
-          ? (puedeUsarRadio()
-             && operativoNoFinalizado(resource.data.operativo_id)
-             && esRegistroBitacoraRadioValido(request.resource.data, registroId)
-             && request.resource.data.hora_original == resource.data.hora_original
-             && camposCambiados().hasOnly(['actividades', 'fue_editado',
-                                           'actividad_original_respaldo',
-                                           'editado_en', 'editado_por',
-                                           'actualizado_en'])
-             && request.resource.data.fue_editado == true
-             && request.resource.data.actividad_original_respaldo != null
-             && request.resource.data.editado_en == request.time
-             && request.resource.data.editado_por is string
-             && request.resource.data.editado_por.size() >= 1
-             && request.resource.data.actualizado_en == request.time)
-          : puedeActualizarRegistroBitacoraRadioV2(registroId);
+      // exclusiva de Radio v2 (S.T.B.U.P.C.) sobre evento CECOM abierto y coherente;
+      // registros legados sin evento_id son solo lectura histórica (RFC-03C).
+      allow update: if 'evento_id' in resource.data
+                    && puedeActualizarRegistroBitacoraRadioV2(registroId);
 
       // Inmutable: nunca se eliminan registros de bitácora de radio.
       allow delete: if false;

@@ -425,17 +425,7 @@ test('subcolección de usuario denegada', () => assertFails(getDoc(doc(db('activ
 
 // ---------------- RBAC aditivo: herencia de Radio ----------------
 test('Admin hereda acceso a Radio sin autorizado_radio=true', () => assertSucceeds(
-  setDoc(doc(db('admin1'), 'canales_radio/c1'), {
-    id: 'c1',
-    operativo_id: 'opAbierto',
-    nombre_canal: 'Canal Alfa',
-    frecuencia_etiqueta: 'CH-1',
-    unidades_participantes: ['BASE'],
-    creado_por: 'Admin Uno',
-    creado_por_uid: 'admin1',
-    creado_en: serverTimestamp(),
-    actualizado_en: serverTimestamp(),
-  }),
+  getDocs(collection(db('admin1'), 'canales_radio')),
 ));
 test('Encargado sin autorizado_radio NO accede a Radio', () => assertFails(
   getDocs(collection(db('encargado1'), 'canales_radio')),
@@ -3067,12 +3057,33 @@ test('B9-1) Modo offline writeBatch determinista (VÍA 2, material genérico, de
   }));
 });
 
-test('B10-1: Radio atómico arrayUnion/arrayRemove en unidades_participantes e idempotencia con ID determinista', async () => {
+test('B10-1: Radio v2 atómico arrayUnion/arrayRemove en unidades_participantes e idempotencia con ID determinista', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(doc(f, 'tesla_eventos_cecom/evB10'), {
+      id: 'evB10',
+      tipo: 'Operativo',
+      titulo: 'Evento CECOM B10',
+      operativo_id: 'opAbierto',
+      operativo_nombre: 'Operativo Abierto',
+      estado: 'Abierta',
+      turno_activo_id: 'turnoB10',
+      respaldo_confirmado: false,
+      abierto_por_uid: 'admin1',
+      abierto_por_nombre: 'Admin Uno',
+      abierto_en: serverTimestamp(),
+      cerrado_por_uid: null,
+      cerrado_por_nombre: null,
+      cerrado_en: null,
+      actualizado_en: serverTimestamp(),
+    });
+  });
+
   const fRadio1 = db('brigRadio');
   const fRadio2 = db('encRadio');
   const fSinRadio = db('activo1');
 
-  // 1. Crear canal en operativo activo
+  // 1. Crear canal v2 en evento CECOM abierto vinculado a operativo activo
   await assertSucceeds(setDoc(doc(fRadio1, 'canales_radio/canalB10'), {
     id: 'canalB10',
     operativo_id: 'opAbierto',
@@ -3083,6 +3094,8 @@ test('B10-1: Radio atómico arrayUnion/arrayRemove en unidades_participantes e i
     creado_por_uid: 'brigRadio',
     creado_en: serverTimestamp(),
     actualizado_en: serverTimestamp(),
+    evento_id: 'evB10',
+    app_origen: 'STBUPC',
   }));
 
   // 2. Dos operadores agregan unidades de forma atómica con arrayUnion sin pisarse
@@ -3113,7 +3126,7 @@ test('B10-1: Radio atómico arrayUnion/arrayRemove en unidades_participantes e i
     throw new Error(`arrayUnion/arrayRemove no preservó las unidades esperadas: ${JSON.stringify(unidades)}`);
   }
 
-  // 5. Alta de transmisión con ID determinista (borradorId) y bloqueo de duplicado/sobrescritura de hora_original
+  // 5. Alta de transmisión v2 con ID determinista (borradorId) y bloqueo de duplicado/sobrescritura de hora_original
   const regId = 'radio_borrador_b10_001';
   const payloadMsg = {
     id: regId,
@@ -3131,6 +3144,21 @@ test('B10-1: Radio atómico arrayUnion/arrayRemove en unidades_participantes e i
     editado_por: null,
     creado_en: serverTimestamp(),
     actualizado_en: serverTimestamp(),
+    evento_id: 'evB10',
+    turno_id: 'turnoB10',
+    operador_clave: '58A',
+    claves_detectadas: ['70', '51R'],
+    requiere_seguimiento: false,
+    atendido_en: null,
+    atendido_por: null,
+    atendido_por_uid: null,
+    triage_pendiente: false,
+    triage_id: null,
+    editado_por_uid: null,
+    motivo_edicion: null,
+    extras: null,
+    version_esquema: 2,
+    app_origen: 'STBUPC',
   };
   await assertSucceeds(setDoc(doc(fRadio1, `bitacora_radio_registros/${regId}`), payloadMsg));
 
@@ -3139,4 +3167,112 @@ test('B10-1: Radio atómico arrayUnion/arrayRemove en unidades_participantes e i
     ...payloadMsg,
     hora_original: '14:25:12',
   }));
+});
+
+test('RFC-03C: Escritura legada de Radio (sin evento_id) rechazada con PERMISSION_DENIED preservando lectura histórica', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(doc(f, 'canales_radio/canalLegadoAbierto'), {
+      id: 'canalLegadoAbierto',
+      operativo_id: 'opAbierto',
+      nombre_canal: 'Canal Legado Histórico',
+      frecuencia_etiqueta: 'CH-1',
+      unidades_participantes: ['CECOM'],
+      creado_por: 'Admin Uno',
+      creado_por_uid: 'admin1',
+      creado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+    await setDoc(doc(f, 'bitacora_radio_registros/regLegadoAbierto'), {
+      id: 'regLegadoAbierto',
+      canal_id: 'canalLegadoAbierto',
+      operativo_id: 'opAbierto',
+      hora_original: '10:15:00',
+      origen: 'CECOM',
+      destinos: ['58A'],
+      actividades: 'Registro histórico legado',
+      registrado_por: 'Admin Uno',
+      registrado_por_uid: 'admin1',
+      fue_editado: false,
+      actividad_original_respaldo: null,
+      editado_en: null,
+      editado_por: null,
+      creado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+  });
+
+  // 1. Alta legada en canales_radio (sin evento_id) rechazada incluso para Admin y brigRadio en operativo abierto
+  const canalLegado = {
+    id: 'canalLegadoNuevo',
+    operativo_id: 'opAbierto',
+    nombre_canal: 'Canal Legado',
+    frecuencia_etiqueta: 'CH-9',
+    unidades_participantes: ['CECOM'],
+    creado_por: 'Admin Uno',
+    creado_por_uid: 'admin1',
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  };
+  await assertFails(setDoc(doc(db('admin1'), 'canales_radio/canalLegadoNuevo'), canalLegado));
+  await assertFails(setDoc(doc(db('brigRadio'), 'canales_radio/canalLegadoNuevo'), {
+    ...canalLegado,
+    creado_por_uid: 'brigRadio',
+  }));
+
+  // 2. Actualización sobre canal legado (sin evento_id) rechazada para Admin y brigRadio
+  await assertFails(updateDoc(doc(db('admin1'), 'canales_radio/canalLegadoAbierto'), {
+    unidades_participantes: arrayUnion('58A'),
+    actualizado_en: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(db('brigRadio'), 'canales_radio/canalLegadoAbierto'), {
+    unidades_participantes: arrayUnion('58A'),
+    actualizado_en: serverTimestamp(),
+  }));
+
+  // 3. Alta legada en bitacora_radio_registros (sin evento_id) rechazada para Admin y brigRadio
+  const regLegado = {
+    id: 'regLegadoNuevo',
+    canal_id: 'canalLegadoAbierto',
+    operativo_id: 'opAbierto',
+    hora_original: '10:20:00',
+    origen: 'CECOM',
+    destinos: ['58A'],
+    actividades: 'Intento legado',
+    registrado_por: 'Admin Uno',
+    registrado_por_uid: 'admin1',
+    fue_editado: false,
+    actividad_original_respaldo: null,
+    editado_en: null,
+    editado_por: null,
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  };
+  await assertFails(setDoc(doc(db('admin1'), 'bitacora_radio_registros/regLegadoNuevo'), regLegado));
+  await assertFails(setDoc(doc(db('brigRadio'), 'bitacora_radio_registros/regLegadoNuevo'), {
+    ...regLegado,
+    registrado_por_uid: 'brigRadio',
+  }));
+
+  // 4. Actualización sobre registro legado (sin evento_id) rechazada para Admin y brigRadio
+  await assertFails(updateDoc(doc(db('admin1'), 'bitacora_radio_registros/regLegadoAbierto'), {
+    actividades: 'Edición legada bloqueada',
+    fue_editado: true,
+    actividad_original_respaldo: 'Registro histórico legado',
+    editado_en: serverTimestamp(),
+    editado_por: 'Admin Uno',
+    actualizado_en: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(db('brigRadio'), 'bitacora_radio_registros/regLegadoAbierto'), {
+    actividades: 'Edición legada bloqueada',
+    fue_editado: true,
+    actividad_original_respaldo: 'Registro histórico legado',
+    editado_en: serverTimestamp(),
+    editado_por: 'Ana Pérez',
+    actualizado_en: serverTimestamp(),
+  }));
+
+  // 5. Lectura histórica (get y list) sobre documentos legados sigue permitida
+  await assertSucceeds(getDoc(doc(db('admin1'), 'canales_radio/canalLegadoAbierto')));
+  await assertSucceeds(getDoc(doc(db('brigRadio'), 'bitacora_radio_registros/regLegadoAbierto')));
 });
