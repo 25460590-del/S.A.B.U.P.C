@@ -325,7 +325,9 @@ export function QrScannerModal({
                 </div>
                 <div className="space-y-1">
                   <p id="qr-stbupc-titulo" className="text-sm font-bold">
-                    Etiqueta de Inventario TESLA detectada
+                    {qrStbupcDetectado.tipo === 'stbupc_maquinaria'
+                      ? 'Etiqueta de Maquinaria TESLA detectada'
+                      : 'Etiqueta de Inventario TESLA detectada'}
                   </p>
                   <p className="text-xs font-medium text-tinta-suave dark:text-noche-tinta-suave">
                     {qrStbupcDetectado.etiquetaModo}

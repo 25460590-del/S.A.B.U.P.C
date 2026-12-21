@@ -56,7 +56,56 @@ describe('detectarQrStbupc', () => {
     })
   })
 
+  test('detecta URL universal de maquinaria /q/maq/:id y normaliza host preview', () => {
+    const maq = detectarQrStbupc('https://stbupc-colima.web.app/q/maq/maq_01-A')
+    assert.deepEqual(maq, {
+      tipo: 'stbupc_maquinaria',
+      unidadId: 'maq_01-A',
+      etiquetaModo: 'Maquinaria TESLA · Ficha de unidad',
+      urlDestino: 'https://stbupc-colima.web.app/q/maq/maq_01-A',
+    })
+
+    const maqConBarra = detectarQrStbupc('https://stbupc-colima.web.app/q/maq/unidad99/')
+    assert.deepEqual(maqConBarra, {
+      tipo: 'stbupc_maquinaria',
+      unidadId: 'unidad99',
+      etiquetaModo: 'Maquinaria TESLA · Ficha de unidad',
+      urlDestino: 'https://stbupc-colima.web.app/q/maq/unidad99',
+    })
+
+    const maqPreview = detectarQrStbupc(
+      'https://stbupc-colima--maq-v1.web.app/q/maq/gen_02?foo=bar',
+    )
+    assert.deepEqual(maqPreview, {
+      tipo: 'stbupc_maquinaria',
+      unidadId: 'gen_02',
+      etiquetaModo: 'Maquinaria TESLA · Ficha de unidad',
+      urlDestino: 'https://stbupc-colima.web.app/q/maq/gen_02',
+    })
+  })
+
+  test('rechaza /q/maq/ con ID o prefijo inválido, protocolo inseguro u origen externo', () => {
+    assert.equal(detectarQrStbupc('https://stbupc-colima.web.app/q/maq/'), null)
+    assert.equal(
+      detectarQrStbupc(`https://stbupc-colima.web.app/q/maq/${'a'.repeat(129)}`),
+      null,
+    )
+    assert.equal(detectarQrStbupc('https://stbupc-colima.web.app/q/maq/maq01/extra'), null)
+    assert.equal(detectarQrStbupc('https://stbupc-colima.web.app/q/maq/id%20con%20espacio'), null)
+    assert.equal(detectarQrStbupc('https://stbupc-colima.web.app/q/maquinaria/maq01'), null)
+    assert.equal(detectarQrStbupc('https://stbupc-colima.web.app/maq/maq01'), null)
+    assert.equal(detectarQrStbupc('http://stbupc-colima.web.app/q/maq/maq01'), null)
+    assert.equal(detectarQrStbupc('https://sabupc-colima.web.app/q/maq/maq01'), null)
+    assert.equal(detectarQrStbupc('https://evil.com/q/maq/maq01'), null)
+  })
+
   test('rechaza credenciales BUPC, URLs de S.A.B.U.P.C., dominios maliciosos y texto aleatorio', () => {
+    assert.equal(
+      detectarQrStbupc(
+        JSON.stringify({ v: 1, tipo: 'credencial_bupc', uid: 'u1', cuenta: '20201234', qr: 'abc' }),
+      ),
+      null,
+    )
     assert.equal(
       detectarQrStbupc(
         JSON.stringify({ tipo: 'credencial_bupc', uid: 'u1', cuenta: '20201234', qr: 'abc' }),
