@@ -19,12 +19,91 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const RULES_DIR = path.join(REPO_ROOT, 'rules');
 const OUTPUT_FILE = path.join(REPO_ROOT, 'firestore.rules');
 
+const GENERATED_HEADER = [
+  '// Archivo generado automaticamente por scripts/build-rules.mjs (NO editar directamente).',
+  '// Fuente canonica editable: rules/*.rules (regenerar con `npm run rules:build` en firestore-tests/).',
+  '// Ecosistema BUPC (S.A.B.U.P.C. + S.T.B.U.P.C.) - Proyecto Firebase: sabupc-colima.',
+].join('\n');
+
 function normalizeLf(text) {
   return text.replace(/\r\n/g, '\n');
 }
 
 function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Elimina comentarios // y /* ... *\/ respetando cadenas con comillas simples/dobles
+ * y secuencias escapadas, recorta indentacion/espacios al inicio y final de cada linea
+ * y omite lineas vacias preservando los saltos de linea entre sentencias.
+ */
+function compactRules(source) {
+  let stripped = '';
+  let i = 0;
+  const len = source.length;
+  let quote = null;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : '';
+
+    if (quote !== null) {
+      stripped += ch;
+      if (ch === '\\' && i + 1 < len) {
+        stripped += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      stripped += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let hadNewline = false;
+      while (i < len) {
+        if (source[i] === '*' && i + 1 < len && source[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        if (source[i] === '\n') {
+          hadNewline = true;
+        }
+        i += 1;
+      }
+      stripped += hadNewline ? '\n' : ' ';
+      continue;
+    }
+
+    stripped += ch;
+    i += 1;
+  }
+
+  const lines = stripped
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  return `${GENERATED_HEADER}\n${lines.join('\n')}\n`;
 }
 
 function loadPartials() {
@@ -75,8 +154,10 @@ function main() {
   const args = new Set(process.argv.slice(2));
   const checkOnly = args.has('--check');
 
-  const { parts, combined } = loadPartials();
+  const { parts, combined: rawCombined } = loadPartials();
+  const combined = compactRules(rawCombined);
   const totalLines = combined ? combined.split('\n').length - 1 : 0;
+  const totalBytes = Buffer.byteLength(combined, 'utf8');
   const expectedHash = sha256(combined);
 
   if (checkOnly) {
@@ -103,14 +184,14 @@ function main() {
     }
 
     console.log(
-      `[OK] rules:check verificado (${parts.length} parciales, ${totalLines} líneas, sha256=${expectedHash.slice(0, 12)}).`,
+      `[OK] rules:check verificado (${parts.length} parciales, ${totalLines} líneas, ${totalBytes} bytes, sha256=${expectedHash.slice(0, 12)}).`,
     );
     process.exit(0);
   }
 
   fs.writeFileSync(OUTPUT_FILE, combined, 'utf8');
   console.log(
-    `[OK] firestore.rules generado desde ${parts.length} parciales (${totalLines} líneas, sha256=${expectedHash.slice(0, 12)}).`,
+    `[OK] firestore.rules generado desde ${parts.length} parciales (${totalLines} líneas, ${totalBytes} bytes, sha256=${expectedHash.slice(0, 12)}).`,
   );
 }
 
