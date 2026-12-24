@@ -1,4 +1,4 @@
-name: CI · S.A.B.U.P.C (Firestore Rules)
+name: CI · S.A.B.U.P.C (Firestore Rules y Contratos)
 
 on:
   push:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   firestore-rules:
-    name: Parciales rules:check y 396 pruebas de emulador Firestore
+    name: Parciales rules:check y pruebas de emulador Firestore
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,7 +23,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: firestore-tests/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            firestore-tests/package-lock.json
 
       - name: Configurar Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -31,14 +33,50 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Instalar dependencias de raíz (firebase-admin)
+        run: npm ci
+
       - name: Instalar dependencias de firestore-tests
         run: npm --prefix firestore-tests ci
 
       - name: Verificar sincronía de parciales (rules:check)
         run: npm --prefix firestore-tests run rules:check
 
-      - name: Ejecutar 396 pruebas del emulador de Firestore
+      - name: Ejecutar pruebas del emulador de Firestore
         shell: bash
         run: |
           export PATH="$PWD/firestore-tests/node_modules/.bin:$PATH"
           npx --no-install firebase emulators:exec --only firestore --project demo-sabupc "node --test firestore-tests/reglas.test.js firestore-tests/reglas-tesla.test.js firestore-tests/contrato-stbupc-rfc06b.test.js"
+
+      - name: Ejecutar pruebas de respaldo Firestore Spark (emulador)
+        shell: bash
+        run: |
+          export PATH="$PWD/firestore-tests/node_modules/.bin:$PATH"
+          npx firebase emulators:exec --only firestore --project demo-sabupc "node --test scripts/respaldo-firestore.test.mjs"
+
+  contract-sync:
+    name: Sincronía de contratos S.A.B.U.P.C <-> S.T.B.U.P.C
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout S.A.B.U.P.C
+        uses: actions/checkout@v4
+        with:
+          path: sabupc
+
+      - name: Checkout S.T.B.U.P.C
+        uses: actions/checkout@v4
+        with:
+          repository: 25460590-del/S.T.B.U.P.C
+          ref: ${{ vars.STBUPC_REF || 'main' }}
+          token: ${{ secrets.BUPC_CROSS_REPO_TOKEN }}
+          path: stbupc
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verificar sincronía de contratos (--strict)
+        shell: bash
+        run: node sabupc/scripts/verify-contracts.mjs --stbupc "$GITHUB_WORKSPACE/stbupc" --sabupc "$GITHUB_WORKSPACE/sabupc" --strict

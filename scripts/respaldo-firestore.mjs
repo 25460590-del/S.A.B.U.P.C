@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 /**
- * S.A.B.U.P.C. — Script local de respaldo y restauracion de Firestore (Plan Spark $0).
+ * S.A.B.U.P.C. — Script local de respaldo, verificacion y restauracion de Firestore (Plan Spark $0).
  *
  * Node ESM puro sobre `firebase-admin`. No forma parte del frontend ni requiere
  * Cloud Functions, Cloud Storage ni plan Blaze.
  *
  * Subcomandos:
- *   node scripts/respaldo-firestore.mjs export --out <ruta-json> [--project <id>]
- *   node scripts/respaldo-firestore.mjs restore --in <ruta-json> --confirm-restore [--project <id>]
+ *   node scripts/respaldo-firestore.mjs export --out <ruta-json> [--project <id>] [--allow-prod]
+ *   node scripts/respaldo-firestore.mjs verify --in <ruta-json>
+ *   node scripts/respaldo-firestore.mjs restore --in <ruta-json> --confirm-restore [--project <id>] [--allow-prod] [--allow-project-mismatch]
  *
- * Seguridad:
- *   - En emulador (FIRESTORE_EMULATOR_HOST): no requiere llave de servicio.
- *   - En produccion: requiere GOOGLE_APPLICATION_CREDENTIALS apuntando a una ruta
- *     FUERA del repositorio.
- *   - `restore` exige `--confirm-restore` siempre, y en produccion exige ademas
- *     `ALLOW_PROD_RESTORE=true`.
+ * Seguridad (fail-closed por defecto):
+ *   - Por defecto exige FIRESTORE_EMULATOR_HOST apuntando estrictamente a loopback
+ *     (127.0.0.1, localhost o [::1]) con puerto numerico valido (1-65535).
+ *   - En produccion (sin emulador):
+ *       * `export` exige `--allow-prod` + `ALLOW_PROD_EXPORT=true` + GOOGLE_APPLICATION_CREDENTIALS.
+ *       * `restore` exige `--allow-prod` + `ALLOW_PROD_RESTORE=true` + `--confirm-restore` + GOOGLE_APPLICATION_CREDENTIALS.
+ *   - Prohibido guardar respaldos (`--out`) o credenciales (`GOOGLE_APPLICATION_CREDENTIALS`)
+ *     dentro de S.A.B.U.P.C. o del repositorio hermano ../S.T.B.U.P.C/.
  */
 
 import crypto from 'node:crypto';
@@ -28,6 +31,7 @@ import { DocumentReference, GeoPoint, getFirestore, Timestamp } from 'firebase-a
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+const SIBLING_STBUPC_ROOT = path.resolve(REPO_ROOT, '..', 'S.T.B.U.P.C');
 
 const SCHEMA_VERSION = 1;
 const BACKUP_FORMAT = 'sabupc-firestore-backup';
@@ -40,9 +44,105 @@ function compareCodePoint(a, b) {
   return 0;
 }
 
-function isPathInsideRepo(targetPath) {
-  const rel = path.relative(REPO_ROOT, path.resolve(targetPath));
+function resolveRealPath(targetPath) {
+  const absPath = path.resolve(targetPath);
+  const missingSegments = [];
+  let cursor = absPath;
+
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    missingSegments.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+
+  const realBase = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+  return missingSegments.length > 0 ? path.join(realBase, ...missingSegments) : realBase;
+}
+
+function getForbiddenRepoRoots() {
+  const roots = [fs.realpathSync(REPO_ROOT)];
+  if (fs.existsSync(SIBLING_STBUPC_ROOT)) {
+    roots.push(fs.realpathSync(SIBLING_STBUPC_ROOT));
+  }
+  return roots;
+}
+
+function isPathInsideDir(targetRealPath, dirRealPath) {
+  const targetNorm = process.platform === 'win32' ? targetRealPath.toLowerCase() : targetRealPath;
+  const dirNorm = process.platform === 'win32' ? dirRealPath.toLowerCase() : dirRealPath;
+  const rel = path.relative(dirNorm, targetNorm);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function assertPathOutsideRepos(targetPath, label) {
+  const absTarget = path.resolve(targetPath);
+  const realParent = resolveRealPath(path.dirname(absTarget));
+  const realTarget = path.join(realParent, path.basename(absTarget));
+  const forbiddenRoots = getForbiddenRepoRoots();
+
+  for (const repoRoot of forbiddenRoots) {
+    if (isPathInsideDir(realTarget, repoRoot) || isPathInsideDir(realParent, repoRoot)) {
+      throw new Error(
+        `Bloqueado por seguridad: ${label} apunta dentro de un repositorio (${realTarget}). Usa una ruta externa fuera de S.A.B.U.P.C. y S.T.B.U.P.C.`,
+      );
+    }
+  }
+  return realTarget;
+}
+
+function parseLoopbackEmulatorHost(rawHost) {
+  const trimmed = (rawHost ?? '').trim();
+  if (!trimmed) {
+    return null;
+  }
+  const match = /^(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `FIRESTORE_EMULATOR_HOST invalido o fuera de loopback: '${trimmed}'. Solo se permite 127.0.0.1, localhost o [::1] con puerto 1-65535.`,
+    );
+  }
+  const port = Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `Puerto invalido en FIRESTORE_EMULATOR_HOST: '${trimmed}'. Debe estar entre 1 y 65535.`,
+    );
+  }
+  return `${match[1].toLowerCase()}:${port}`;
+}
+
+function assertValidSegment(segment, kind, contextPath) {
+  if (typeof segment !== 'string' || segment.length === 0) {
+    throw new Error(`Segmento ${kind} vacio o invalido en '${contextPath}'.`);
+  }
+  if (
+    segment.includes('/') ||
+    segment.includes('\0') ||
+    segment === '.' ||
+    segment.includes('..') ||
+    segment === '__name__'
+  ) {
+    throw new Error(
+      `Segmento ${kind} prohibido ('${segment}') en '${contextPath}'. No se permiten '/', '..', '.' ni '__name__'.`,
+    );
+  }
+}
+
+function assertValidDocumentPath(docPath, contextPath) {
+  if (typeof docPath !== 'string' || !docPath.trim()) {
+    throw new Error(`Ruta de documento invalida en '${contextPath}'.`);
+  }
+  const segments = docPath.split('/');
+  if (segments.length < 2 || segments.length % 2 !== 0) {
+    throw new Error(
+      `Ruta de DocumentReference invalida ('${docPath}') en '${contextPath}': debe tener numero par de segmentos.`,
+    );
+  }
+  for (let i = 0; i < segments.length; i += 1) {
+    assertValidSegment(segments[i], i % 2 === 0 ? 'colId' : 'docId', `${contextPath} -> ${docPath}`);
+  }
 }
 
 function sha256Hex(text) {
@@ -50,6 +150,9 @@ function sha256Hex(text) {
 }
 
 function canonicalStringify(value) {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new Error(`Numero no finito no permitido en respaldo: ${String(value)}`);
+  }
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
   }
@@ -65,11 +168,20 @@ function canonicalStringify(value) {
   return '{' + entries.join(',') + '}';
 }
 
-function serializeValue(value) {
+function serializeValue(value, contextPath = 'root') {
   if (value === null || value === undefined) {
     return null;
   }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Valor numerico no finito (${String(value)}) en '${contextPath}'.`);
+    }
+    return value;
+  }
   if (value instanceof Timestamp) {
+    if (!Number.isFinite(value.seconds) || !Number.isFinite(value.nanoseconds)) {
+      throw new Error(`Timestamp no finito en '${contextPath}'.`);
+    }
     return {
       [TYPE_TAG]: 'Timestamp',
       seconds: value.seconds,
@@ -77,6 +189,9 @@ function serializeValue(value) {
     };
   }
   if (value instanceof GeoPoint) {
+    if (!Number.isFinite(value.latitude) || !Number.isFinite(value.longitude)) {
+      throw new Error(`GeoPoint no finito en '${contextPath}'.`);
+    }
     return {
       [TYPE_TAG]: 'GeoPoint',
       latitude: value.latitude,
@@ -84,6 +199,7 @@ function serializeValue(value) {
     };
   }
   if (value instanceof DocumentReference) {
+    assertValidDocumentPath(value.path, contextPath);
     return {
       [TYPE_TAG]: 'DocumentReference',
       path: value.path,
@@ -102,6 +218,9 @@ function serializeValue(value) {
     };
   }
   if (value instanceof Date) {
+    if (!Number.isFinite(value.getTime())) {
+      throw new Error(`Date invalido en '${contextPath}'.`);
+    }
     const ts = Timestamp.fromDate(value);
     return {
       [TYPE_TAG]: 'Timestamp',
@@ -110,60 +229,80 @@ function serializeValue(value) {
     };
   }
   if (Array.isArray(value)) {
-    return value.map((item) => serializeValue(item));
+    return value.map((item, idx) => serializeValue(item, `${contextPath}[${idx}]`));
   }
   if (typeof value === 'object') {
     const sorted = {};
     const keys = Object.keys(value).sort(compareCodePoint);
     for (const key of keys) {
       if (value[key] === undefined) continue;
-      sorted[key] = serializeValue(value[key]);
+      sorted[key] = serializeValue(value[key], `${contextPath}.${key}`);
     }
     return sorted;
   }
   return value;
 }
 
-function deserializeValue(value, db) {
+function validateAndDeserializeValue(value, db, contextPath = 'root') {
   if (value === null || value === undefined) {
     return value;
   }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Valor numerico no finito (${String(value)}) en '${contextPath}'.`);
+    }
+    return value;
+  }
   if (Array.isArray(value)) {
-    return value.map((item) => deserializeValue(item, db));
+    return value.map((item, idx) => validateAndDeserializeValue(item, db, `${contextPath}[${idx}]`));
   }
   if (typeof value === 'object') {
-    if (typeof value[TYPE_TAG] === 'string') {
+    if (Object.prototype.hasOwnProperty.call(value, TYPE_TAG)) {
       const kind = value[TYPE_TAG];
       if (kind === 'Timestamp') {
-        if (typeof value.seconds !== 'number' || typeof value.nanoseconds !== 'number') {
-          throw new Error(`Envoltorio Timestamp invalido: ${JSON.stringify(value)}`);
+        if (
+          typeof value.seconds !== 'number' ||
+          typeof value.nanoseconds !== 'number' ||
+          !Number.isFinite(value.seconds) ||
+          !Number.isFinite(value.nanoseconds) ||
+          !Number.isInteger(value.seconds) ||
+          !Number.isInteger(value.nanoseconds)
+        ) {
+          throw new Error(`Envoltorio Timestamp invalido en '${contextPath}': ${JSON.stringify(value)}`);
         }
-        return new Timestamp(value.seconds, value.nanoseconds);
+        return db ? new Timestamp(value.seconds, value.nanoseconds) : value;
       }
       if (kind === 'GeoPoint') {
-        if (typeof value.latitude !== 'number' || typeof value.longitude !== 'number') {
-          throw new Error(`Envoltorio GeoPoint invalido: ${JSON.stringify(value)}`);
+        if (
+          typeof value.latitude !== 'number' ||
+          typeof value.longitude !== 'number' ||
+          !Number.isFinite(value.latitude) ||
+          !Number.isFinite(value.longitude) ||
+          value.latitude < -90 ||
+          value.latitude > 90 ||
+          value.longitude < -180 ||
+          value.longitude > 180
+        ) {
+          throw new Error(`Envoltorio GeoPoint invalido en '${contextPath}': ${JSON.stringify(value)}`);
         }
-        return new GeoPoint(value.latitude, value.longitude);
+        return db ? new GeoPoint(value.latitude, value.longitude) : value;
       }
       if (kind === 'DocumentReference') {
-        if (typeof value.path !== 'string' || !value.path.trim()) {
-          throw new Error(`Envoltorio DocumentReference invalido: ${JSON.stringify(value)}`);
-        }
-        return db.doc(value.path);
+        assertValidDocumentPath(value.path, contextPath);
+        return db ? db.doc(value.path) : value;
       }
       if (kind === 'Bytes') {
         if (typeof value.base64 !== 'string') {
-          throw new Error(`Envoltorio Bytes invalido: ${JSON.stringify(value)}`);
+          throw new Error(`Envoltorio Bytes invalido en '${contextPath}': ${JSON.stringify(value)}`);
         }
-        return Buffer.from(value.base64, 'base64');
+        return db ? Buffer.from(value.base64, 'base64') : value;
       }
-      throw new Error(`Tipo envoltorio no soportado: ${kind}`);
+      throw new Error(`Tipo envoltorio no soportado en '${contextPath}': ${String(kind)}`);
     }
 
     const out = {};
     for (const [key, val] of Object.entries(value)) {
-      out[key] = deserializeValue(val, db);
+      out[key] = validateAndDeserializeValue(val, db, `${contextPath}.${key}`);
     }
     return out;
   }
@@ -175,8 +314,8 @@ function parseArgs(argv) {
   if (!command || command === '--help' || command === '-h') {
     return { command: 'help' };
   }
-  if (command !== 'export' && command !== 'restore') {
-    throw new Error(`Subcomando no reconocido: '${command}'. Usa 'export' o 'restore'.`);
+  if (command !== 'export' && command !== 'restore' && command !== 'verify') {
+    throw new Error(`Subcomando no reconocido: '${command}'. Usa 'export', 'verify' o 'restore'.`);
   }
 
   const opts = {
@@ -185,6 +324,8 @@ function parseArgs(argv) {
     inPath: '',
     projectId: '',
     confirmRestore: false,
+    allowProd: false,
+    allowProjectMismatch: false,
   };
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -203,6 +344,10 @@ function parseArgs(argv) {
       opts.projectId = arg.slice('--project='.length);
     } else if (arg === '--confirm-restore') {
       opts.confirmRestore = true;
+    } else if (arg === '--allow-prod') {
+      opts.allowProd = true;
+    } else if (arg === '--allow-project-mismatch') {
+      opts.allowProjectMismatch = true;
     } else if (arg === '--help' || arg === '-h') {
       return { command: 'help' };
     } else {
@@ -215,33 +360,45 @@ function parseArgs(argv) {
 
 function printUsage() {
   console.log(`Uso:
-  node scripts/respaldo-firestore.mjs export --out <ruta-archivo.json> [--project <id>]
-  node scripts/respaldo-firestore.mjs restore --in <ruta-archivo.json> --confirm-restore [--project <id>]
+  node scripts/respaldo-firestore.mjs export --out <ruta-archivo.json> [--project <id>] [--allow-prod]
+  node scripts/respaldo-firestore.mjs verify --in <ruta-archivo.json>
+  node scripts/respaldo-firestore.mjs restore --in <ruta-archivo.json> --confirm-restore [--project <id>] [--allow-prod] [--allow-project-mismatch]
 
-Variables de entorno:
-  FIRESTORE_EMULATOR_HOST         Si esta definida (ej. 127.0.0.1:8080), usa emulador sin llave.
-  GOOGLE_APPLICATION_CREDENTIALS  Obligatoria en produccion; debe apuntar FUERA del repositorio.
-  ALLOW_PROD_RESTORE=true         Obligatoria ademas de --confirm-restore para restaurar en produccion.`);
+Seguridad fail-closed:
+  - Por defecto exige FIRESTORE_EMULATOR_HOST en loopback (127.0.0.1, localhost o [::1]:1-65535).
+  - Produccion export:  --allow-prod + ALLOW_PROD_EXPORT=true + GOOGLE_APPLICATION_CREDENTIALS (fuera de repos).
+  - Produccion restore: --allow-prod + ALLOW_PROD_RESTORE=true + --confirm-restore + GOOGLE_APPLICATION_CREDENTIALS (fuera de repos).
+  - --out y GOOGLE_APPLICATION_CREDENTIALS nunca pueden residir dentro de S.A.B.U.P.C. ni ../S.T.B.U.P.C/.`);
 }
 
-function initFirestoreAdmin(cliProjectId) {
-  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST ?? '').trim();
-  const isEmulator = emulatorHost.length > 0;
+function initFirestoreAdmin({ cliProjectId, mode, allowProd }) {
+  const rawEmulatorHost = (process.env.FIRESTORE_EMULATOR_HOST ?? '').trim();
+  const emulatorHost = parseLoopbackEmulatorHost(rawEmulatorHost);
+  const isEmulator = emulatorHost !== null;
 
   let serviceAccount = null;
   if (!isEmulator) {
+    if (mode === 'export') {
+      if (!allowProd || process.env.ALLOW_PROD_EXPORT !== 'true') {
+        throw new Error(
+          'Exportacion en PRODUCCION bloqueada (fail-closed): define FIRESTORE_EMULATOR_HOST en loopback (127.0.0.1/localhost/[::1]:puerto), o pasa --allow-prod junto con ALLOW_PROD_EXPORT=true.',
+        );
+      }
+    } else if (mode === 'restore') {
+      if (!allowProd || process.env.ALLOW_PROD_RESTORE !== 'true') {
+        throw new Error(
+          'Restauracion en PRODUCCION bloqueada (fail-closed): define FIRESTORE_EMULATOR_HOST en loopback (127.0.0.1/localhost/[::1]:puerto), o pasa --allow-prod junto con ALLOW_PROD_RESTORE=true y --confirm-restore.',
+        );
+      }
+    }
+
     const credPathRaw = (process.env.GOOGLE_APPLICATION_CREDENTIALS ?? '').trim();
     if (!credPathRaw) {
       throw new Error(
-        'Falta GOOGLE_APPLICATION_CREDENTIALS para conectar a produccion (o define FIRESTORE_EMULATOR_HOST para emulador).',
+        'Falta GOOGLE_APPLICATION_CREDENTIALS para conectar a produccion.',
       );
     }
-    const resolvedCredPath = path.resolve(credPathRaw);
-    if (isPathInsideRepo(resolvedCredPath)) {
-      throw new Error(
-        `Bloqueado por seguridad: GOOGLE_APPLICATION_CREDENTIALS apunta dentro del repositorio (${resolvedCredPath}). Mueve la llave fuera del repo.`,
-      );
-    }
+    const resolvedCredPath = assertPathOutsideRepos(credPathRaw, 'GOOGLE_APPLICATION_CREDENTIALS');
     if (!fs.existsSync(resolvedCredPath)) {
       throw new Error(`No existe el archivo de credenciales: ${resolvedCredPath}`);
     }
@@ -267,6 +424,7 @@ function initFirestoreAdmin(cliProjectId) {
 }
 
 async function exportCollectionRecursive(collectionRef, countsByCollection) {
+  assertValidSegment(collectionRef.id, 'colId', collectionRef.path);
   const docRefs = await collectionRef.listDocuments();
   docRefs.sort((a, b) => compareCodePoint(a.id, b.id));
 
@@ -274,6 +432,7 @@ async function exportCollectionRecursive(collectionRef, countsByCollection) {
   let existingCount = 0;
 
   for (const docRef of docRefs) {
+    assertValidSegment(docRef.id, 'docId', docRef.path);
     const docSnap = await docRef.get();
     const subCollections = await docRef.listCollections();
     subCollections.sort((a, b) => compareCodePoint(a.id, b.id));
@@ -290,7 +449,7 @@ async function exportCollectionRecursive(collectionRef, countsByCollection) {
       existingCount += 1;
       docsOut[docRef.id] = {
         exists: true,
-        fields: serializeValue(docSnap.data()),
+        fields: serializeValue(docSnap.data(), docRef.path),
         subcollections: subOut,
       };
     } else if (Object.keys(subOut).length > 0) {
@@ -314,14 +473,14 @@ async function runExport(opts) {
     throw new Error('Falta el argumento obligatorio --out <ruta-archivo.json>.');
   }
 
-  const resolvedOut = path.resolve(opts.outPath);
-  if (isPathInsideRepo(resolvedOut)) {
-    console.warn(
-      `[AVISO] La ruta de salida esta dentro del repositorio (${resolvedOut}). En produccion guarda los respaldos FUERA del repo (ej. %USERPROFILE%\\bupc-backups\\).`,
-    );
-  }
+  const resolvedOut = assertPathOutsideRepos(opts.outPath, '--out');
 
-  const { db, isEmulator, emulatorHost, projectId } = initFirestoreAdmin(opts.projectId);
+  const { db, isEmulator, emulatorHost, projectId } = initFirestoreAdmin({
+    cliProjectId: opts.projectId,
+    mode: 'export',
+    allowProd: opts.allowProd,
+  });
+
   const rootCollections = await db.listCollections();
   rootCollections.sort((a, b) => compareCodePoint(a.id, b.id));
 
@@ -365,7 +524,10 @@ async function runExport(opts) {
 
   const jsonContent = JSON.stringify(backupObject, null, 2) + '\n';
   fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-  fs.writeFileSync(resolvedOut, jsonContent, 'utf8');
+  fs.writeFileSync(resolvedOut, jsonContent, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(resolvedOut, 0o600);
+  }
 
   const fileSha256 = sha256Hex(jsonContent);
 
@@ -402,6 +564,9 @@ function validateBackupPayload(rawJson) {
       `Version de esquema no soportada: esperada ${SCHEMA_VERSION}, recibida ${String(rawJson.schemaVersion)}.`,
     );
   }
+  if (!rawJson.metadata || typeof rawJson.metadata !== 'object' || Array.isArray(rawJson.metadata)) {
+    throw new Error('El respaldo no contiene una seccion "metadata" valida.');
+  }
   if (!rawJson.data || typeof rawJson.data !== 'object' || Array.isArray(rawJson.data)) {
     throw new Error('El respaldo no contiene una seccion "data" valida.');
   }
@@ -412,47 +577,137 @@ function validateBackupPayload(rawJson) {
   const actualHash = sha256Hex(canonicalStringify(rawJson.data));
   if (actualHash !== expectedHash.toLowerCase()) {
     throw new Error(
-      `Integridad comprometida: SHA-256 calculado (${actualHash}) != esperado (${expectedHash}). Restauracion abortada.`,
+      `Integridad comprometida: SHA-256 calculado (${actualHash}) != esperado (${expectedHash}). Operacion abortada.`,
     );
   }
   return actualHash;
 }
 
-function collectRestoreOperations(collectionMap, parentPath, db, ops, countsByCollection) {
+function walkBackupTree(collectionMap, parentPath, db, ops, countsByCollection) {
   const colIds = Object.keys(collectionMap).sort(compareCodePoint);
   for (const colId of colIds) {
+    const colPath = parentPath ? `${parentPath}/${colId}` : colId;
+    assertValidSegment(colId, 'colId', colPath);
+
     const docsMap = collectionMap[colId];
     if (!docsMap || typeof docsMap !== 'object' || Array.isArray(docsMap)) {
-      throw new Error(`Coleccion invalida en respaldo: ${parentPath ? `${parentPath}/` : ''}${colId}`);
+      throw new Error(`Coleccion invalida en respaldo: ${colPath}`);
     }
-    const colPath = parentPath ? `${parentPath}/${colId}` : colId;
+
     const docIds = Object.keys(docsMap).sort(compareCodePoint);
+    if (docIds.length > 0 && !Object.prototype.hasOwnProperty.call(countsByCollection, colPath)) {
+      countsByCollection[colPath] = 0;
+    }
 
     for (const docId of docIds) {
+      const docPath = `${colPath}/${docId}`;
+      assertValidSegment(docId, 'docId', docPath);
+
       const entry = docsMap[docId];
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        throw new Error(`Documento invalido en respaldo: ${colPath}/${docId}`);
+        throw new Error(`Documento invalido en respaldo: ${docPath}`);
       }
-      const docPath = `${colPath}/${docId}`;
 
       if (entry.exists !== false) {
         if (!entry.fields || typeof entry.fields !== 'object' || Array.isArray(entry.fields)) {
           throw new Error(`Campos invalidos en documento: ${docPath}`);
         }
-        const restoredFields = deserializeValue(entry.fields, db);
-        ops.push({
-          docPath,
-          ref: db.doc(docPath),
-          data: restoredFields,
-        });
+        const restoredFields = validateAndDeserializeValue(entry.fields, db, docPath);
+        if (db && ops) {
+          ops.push({
+            docPath,
+            ref: db.doc(docPath),
+            data: restoredFields,
+          });
+        }
         countsByCollection[colPath] = (countsByCollection[colPath] ?? 0) + 1;
       }
 
-      if (entry.subcollections && typeof entry.subcollections === 'object') {
-        collectRestoreOperations(entry.subcollections, docPath, db, ops, countsByCollection);
+      if (entry.subcollections !== undefined) {
+        if (!entry.subcollections || typeof entry.subcollections !== 'object' || Array.isArray(entry.subcollections)) {
+          throw new Error(`Subcolecciones invalidas en documento: ${docPath}`);
+        }
+        walkBackupTree(entry.subcollections, docPath, db, ops, countsByCollection);
       }
     }
   }
+}
+
+function verifyMetadataCounts(parsed, countsByCollection) {
+  const sortedCounts = {};
+  let totalDocuments = 0;
+  for (const colPath of Object.keys(countsByCollection).sort(compareCodePoint)) {
+    sortedCounts[colPath] = countsByCollection[colPath];
+    totalDocuments += countsByCollection[colPath];
+  }
+  const totalCollections = Object.keys(sortedCounts).length;
+
+  const meta = parsed.metadata;
+  if (typeof meta.totalDocuments === 'number' && meta.totalDocuments !== totalDocuments) {
+    throw new Error(
+      `Conteo de documentos inconsistente: metadata.totalDocuments=${meta.totalDocuments}, real=${totalDocuments}.`,
+    );
+  }
+  if (typeof meta.totalCollections === 'number' && meta.totalCollections !== totalCollections) {
+    throw new Error(
+      `Conteo de colecciones inconsistente: metadata.totalCollections=${meta.totalCollections}, real=${totalCollections}.`,
+    );
+  }
+  if (meta.countsByCollection && typeof meta.countsByCollection === 'object' && !Array.isArray(meta.countsByCollection)) {
+    const metaKeys = Object.keys(meta.countsByCollection).sort(compareCodePoint);
+    const actualKeys = Object.keys(sortedCounts);
+    if (
+      metaKeys.length !== actualKeys.length ||
+      metaKeys.some((k, idx) => k !== actualKeys[idx] || meta.countsByCollection[k] !== sortedCounts[k])
+    ) {
+      throw new Error('Conteo metadata.countsByCollection no coincide con los datos del respaldo.');
+    }
+  }
+
+  return { sortedCounts, totalCollections, totalDocuments };
+}
+
+function readBackupFile(inPath) {
+  if (!inPath.trim()) {
+    throw new Error('Falta el argumento obligatorio --in <ruta-archivo.json>.');
+  }
+  const resolvedIn = resolveRealPath(inPath);
+  if (!fs.existsSync(resolvedIn)) {
+    throw new Error(`No existe el archivo de respaldo: ${resolvedIn}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(resolvedIn, 'utf8'));
+  } catch (err) {
+    throw new Error(`No se pudo parsear el JSON de respaldo: ${err instanceof Error ? err.message : err}`);
+  }
+  return { resolvedIn, parsed };
+}
+
+async function runVerify(opts) {
+  const { resolvedIn, parsed } = readBackupFile(opts.inPath);
+  const verifiedHash = validateBackupPayload(parsed);
+
+  const countsByCollection = {};
+  walkBackupTree(parsed.data, '', null, null, countsByCollection);
+  const { sortedCounts, totalCollections, totalDocuments } = verifyMetadataCounts(parsed, countsByCollection);
+
+  console.log('=================================================================');
+  console.log('S.A.B.U.P.C. · Verificacion de respaldo OK');
+  console.log(`Archivo:        ${resolvedIn}`);
+  console.log(`Proyecto:       ${parsed.metadata.projectId ?? '(sin definir)'}`);
+  console.log(`Colecciones:    ${totalCollections}`);
+  console.log(`Documentos:     ${totalDocuments}`);
+  console.log(`SHA-256 OK:     ${verifiedHash}`);
+  console.log('-----------------------------------------------------------------');
+  if (totalCollections === 0) {
+    console.log('  (Respaldo vacio: 0 colecciones)');
+  } else {
+    for (const [colPath, count] of Object.entries(sortedCounts)) {
+      console.log(`  - ${colPath}: ${count} doc(s)`);
+    }
+  }
+  console.log('=================================================================');
 }
 
 async function runRestore(opts) {
@@ -467,32 +722,29 @@ async function runRestore(opts) {
     );
   }
 
-  // Compuerta 2: doble seguro obligatorio para produccion
-  const isEmulator = (process.env.FIRESTORE_EMULATOR_HOST ?? '').trim().length > 0;
-  if (!isEmulator && process.env.ALLOW_PROD_RESTORE !== 'true') {
+  // Compuerta 2: fail-closed por defecto (emulador loopback o --allow-prod + ALLOW_PROD_RESTORE=true)
+  const { db, isEmulator, emulatorHost, projectId } = initFirestoreAdmin({
+    cliProjectId: opts.projectId,
+    mode: 'restore',
+    allowProd: opts.allowProd,
+  });
+
+  const { resolvedIn, parsed } = readBackupFile(opts.inPath);
+  const verifiedHash = validateBackupPayload(parsed);
+
+  // Compuerta 3: coincidencia de projectId salvo --allow-project-mismatch
+  const backupProjectId =
+    typeof parsed.metadata?.projectId === 'string' ? parsed.metadata.projectId.trim() : '';
+  if (!opts.allowProjectMismatch && (!backupProjectId || backupProjectId !== projectId)) {
     throw new Error(
-      'Restauracion en PRODUCCION bloqueada: define ALLOW_PROD_RESTORE=true (ademas de --confirm-restore) o usa FIRESTORE_EMULATOR_HOST para probar en emulador.',
+      `Proyecto de respaldo ('${backupProjectId || '(sin definir)'}') no coincide con destino ('${projectId}'). Usa --allow-project-mismatch para confirmar restauracion entre proyectos.`,
     );
   }
 
-  const resolvedIn = path.resolve(opts.inPath);
-  if (!fs.existsSync(resolvedIn)) {
-    throw new Error(`No existe el archivo de respaldo: ${resolvedIn}`);
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(resolvedIn, 'utf8'));
-  } catch (err) {
-    throw new Error(`No se pudo parsear el JSON de respaldo: ${err instanceof Error ? err.message : err}`);
-  }
-
-  const verifiedHash = validateBackupPayload(parsed);
-  const { db, emulatorHost, projectId } = initFirestoreAdmin(opts.projectId);
-
   const ops = [];
   const countsByCollection = {};
-  collectRestoreOperations(parsed.data, '', db, ops, countsByCollection);
+  walkBackupTree(parsed.data, '', db, ops, countsByCollection);
+  const { sortedCounts } = verifyMetadataCounts(parsed, countsByCollection);
 
   const totalBatches = Math.ceil(ops.length / MAX_WRITES_PER_BATCH);
   for (let i = 0; i < ops.length; i += MAX_WRITES_PER_BATCH) {
@@ -503,13 +755,6 @@ async function runRestore(opts) {
     }
     await batch.commit();
   }
-
-  const sortedCounts = Object.keys(countsByCollection)
-    .sort(compareCodePoint)
-    .reduce((acc, key) => {
-      acc[key] = countsByCollection[key];
-      return acc;
-    }, {});
 
   console.log('=================================================================');
   console.log('S.A.B.U.P.C. · Restauracion Firestore completada');
@@ -535,6 +780,10 @@ async function main() {
   }
   if (opts.command === 'export') {
     await runExport(opts);
+    return;
+  }
+  if (opts.command === 'verify') {
+    await runVerify(opts);
     return;
   }
   if (opts.command === 'restore') {
